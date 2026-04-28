@@ -1,0 +1,20 @@
+{
+  "name": "earthengine",
+  "version": "1.0.0",
+  "description": "",
+  "main": "densite_foret_multicapteurs_gee.js",
+  "scripts": {
+    "ee": "node scripts/ee-run.js",
+    "ee:smoke": "node scripts/ee-run.js --smoke",
+    "web": "node server/index.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@google/earthengine": "^1.7.25",
+    "express": "^5.2.1"
+  }
+}

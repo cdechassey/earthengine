@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json.schemastore.org/launchschema.json",
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "EE: lancer densite_foret_multicapteurs_gee.js",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/scripts/ee-run.js",
+      "args": ["densite_foret_multicapteurs_gee.js"],
+      "envFile": "${workspaceFolder}/.env",
+      "skipFiles": ["${workspaceFolder}/node_modules/**"],
+      "console": "integratedTerminal",
+      "outputCapture": "std"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "EE: lancer sentinel2_foret_densite.js",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/scripts/ee-run.js",
+      "args": ["sentinel2_foret_densite.js"],
+      "envFile": "${workspaceFolder}/.env",
+      "skipFiles": ["${workspaceFolder}/node_modules/**"],
+      "console": "integratedTerminal",
+      "outputCapture": "std"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "EE: smoke test",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/scripts/ee-run.js",
+      "args": ["--smoke"],
+      "envFile": "${workspaceFolder}/.env",
+      "skipFiles": ["${workspaceFolder}/node_modules/**"],
+      "console": "integratedTerminal",
+      "outputCapture": "std"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "EE: serveur carte web (npm run web)",
+      "cwd": "${workspaceFolder}",
+      "program": "${workspaceFolder}/server/index.js",
+      "envFile": "${workspaceFolder}/.env",
+      "skipFiles": ["${workspaceFolder}/node_modules/**"],
+      "console": "integratedTerminal",
+      "outputCapture": "std"
+    }
+  ]
+}

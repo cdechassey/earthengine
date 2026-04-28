@@ -1,0 +1,35 @@
+────────────────────────────────────────────────────────────────
+Carte web Earth Engine — prérequis (aligné sur scripts/ee-run.js)
+────────────────────────────────────────────────────────────────
+
+1. Projet Google Cloud (facturation éventuelle, quota EE)
+   — Activer l’API « Earth Engine API » sur ce projet.
+   — Noter l’ID du projet : EE_PROJECT_ID dans .env
+
+2. Compte de service (obligatoire pour Node.js, pas l’OAuth Python seul)
+   — Console GCP → IAM → compte de service → Clés → JSON.
+   — Enregistrer le chemin absolu dans GOOGLE_APPLICATION_CREDENTIALS.
+   — Soumettre l’e-mail du compte de service au formulaire Google Earth Engine
+     (autorisation « service account » pour EE) — sans cela : erreur permission.
+   Réf.: https://developers.google.com/earth-engine/guides/access
+
+3. Fichier .env à la racine du repo (copier env.template → .env)
+   EE_PROJECT_ID=votre-projet
+   GOOGLE_APPLICATION_CREDENTIALS=/chemin/absolu/cle-service-account.json
+
+4. Raster perso IGN (couche CHM/MNS « 9 », optionnelle)
+   USER_IGN_SURFACE_IMAGE_ID=projects/xxx/assets/yyy  ou users/xxx/chm
+
+5. Lancer :
+   npm run web
+   Puis navigateur : http://127.0.0.1:3040/  (ou définir PORT=3000 dans .env)
+
+6. Zones / fenêtre temporelle
+   — Défaut copié depuis densite_foret_multicapteurs_gee.js (point GPS, buffer).
+   — Personnaliser EE_LON, EE_LAT, EE_BUFFER_M dans .env.
+   — Toute évolution dans le script GEE principal doit être recopiée dans
+     server/eePipeline.js (même logique).
+
+7. Sécurité
+   — Les réponses JSON contiennent des URL de tuiles signées avec token.
+   — N’expose pas ce serveur sur Internet sans protection (auth reverse proxy, etc.).

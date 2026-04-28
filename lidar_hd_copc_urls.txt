@@ -1,0 +1,7 @@
+# NUAlID LiDAR HD — tuiles COPC (.copc.laz) Lambert‑93 — 2025-06-24
+# À utiliser hors Google Earth Engine (QGIS ≥3.34 PDAL/COPC, CloudCompare, Potree browser…).
+
+https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KD_2025-06-24/LHD_FXX_0684_6901_PTS_LAMB93_IGN69.copc.laz
+https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KD_2025-06-24/LHD_FXX_0684_6902_PTS_LAMB93_IGN69.copc.laz
+https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KD_2025-06-24/LHD_FXX_0685_6902_PTS_LAMB93_IGN69.copc.laz
+https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KD_2025-06-24/LHD_FXX_0685_6901_PTS_LAMB93_IGN69.copc.laz

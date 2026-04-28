@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json.schemastore.org/tasks.json",
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "EE: smoke test (Cloud)",
+      "type": "shell",
+      "command": "npm run ee:smoke",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": false
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": false
+      }
+    },
+    {
+      "label": "EE: exécuter un script (.js)",
+      "type": "shell",
+      "command": "npm run ee -- ${input:geeScript}",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "focus": true
+      },
+      "group": "none"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "geeScript",
+      "type": "promptString",
+      "description": "Nom du fichier .js (racine projet ou chemin relatif)",
+      "default": "densite_foret_multicapteurs_gee.js"
+    }
+  ]
+}

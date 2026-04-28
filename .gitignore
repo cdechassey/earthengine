@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.python-version
+node_modules/
+.env
+.env.local
+*-sa.json
+data/lidar_hd_copc/
