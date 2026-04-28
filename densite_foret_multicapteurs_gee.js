@@ -9,22 +9,76 @@
  * couleur rouge au **curseur minimum** et le **vert au maximum** ; les valeurs **en dehors** de [min,max]
  * prennent la **couleur de la borne** (sous le min → même teinte que le min, au-dessus du max → même teinte que le max).
  *
- * **Dynamic World Δ** : un curseur fixe la P(arbre) **actuelle** minimum ; au-dessous le pixel reste transparent
- * (pour ne pas colorier champs/villes avec le Δ alors que DW n’est pas arboré à cette date).
+ * **Dynamic World** : les bandes sont des **probabilités posterieures du modèle** (0 à 1) par pixel,
+ * pas une densité biométrique mesurée in situ. Pour un rendu lisible et proche d’usage courant (`%`),
+ * on affiche **`P(arbres) × 100`** (%) pour le seuil masque ; le **Δ entre fenêtre hiver et printemps**
+ * en **points de pourcentage** (pp) = différence entre deux pourcentages. Rappel : cela reflète la
+ * sémantique du modèle (vue satellitaire), pas une valeur terrain réglementaire.
  *
- * `filterDate` : fin **excluse** — AUJOURD_HUI_EXCLUSIVE = lendemain du jour d’analyse.
+ * **Années** : même calendrier chaque année (fin mars « hiver », avril « actuel ») pour comparer
+ * interannuel sans dérive de saison. Sélecteur d’année + rechargement des rasters Δ et des couches aides.
  */
 
 var POINT_GPS_WGS84 = [2.7907361870012926, 49.20642222349894];
 var point = ee.Geometry.Point(POINT_GPS_WGS84);
 var roi = point.buffer(2000);
 
-var FIN_HIVER_DEB = '2026-03-01';
-var FIN_HIVER_FIN = '2026-03-24';
-var AUJOURD_HUI_EXCLUSIVE = '2026-04-29';
-var PRINTEMPS_RECENT_DEB = '2026-04-01';
+/**
+ * Dates **relativement fixes** pour chaque année Y (mêmes fenêtres d’une année sur l’autre).
+ * Fins exclusives EE : `_finExcl` = lendemain du dernier jour voulu.
+ */
+function seasonDatesForYear(year) {
+  var y = String(year);
+  return {
+    finHiverDeb: y + '-03-01',
+    finHiverFinExcl: y + '-03-24',
+    printempsDeb: y + '-04-01',
+    printempsFinExcl: y + '-04-29'
+  };
+}
+
+/** État saisonnier Δ + couches auxiliaires (recalculé quand on change l’année). */
+function computeSeasonState(geom, year) {
+  var d = seasonDatesForYear(year);
+  var s2Hi = s2MedianComposite(geom, d.finHiverDeb, d.finHiverFinExcl);
+  var s2Act = s2MedianComposite(geom, d.printempsDeb, d.printempsFinExcl);
+  var idxHi = s2AgronomicIndices(s2Hi.med);
+  var idxAct = s2AgronomicIndices(s2Act.med);
+  var maskCommon = idxHi.mask().and(idxAct.mask());
+  var deltaS2 = idxAct.subtract(idxHi).updateMask(maskCommon);
+
+  var dwHi = dwTreesMeanBetween(geom, d.finHiverDeb, d.finHiverFinExcl);
+  var dwAct = dwTreesMeanBetween(geom, d.printempsDeb, d.printempsFinExcl);
+  var dDw = dwAct.subtract(dwHi).rename('delta_trees').updateMask(dwHi.mask().and(dwAct.mask()));
+
+  var s1Hi = s1MedianRatioBetween(geom, d.finHiverDeb, d.finHiverFinExcl);
+  var s1Act = s1MedianRatioBetween(geom, d.printempsDeb, d.printempsFinExcl);
+  var dS1 = s1Act.subtract(s1Hi).rename('delta_VH_VV').updateMask(s1Hi.mask().and(s1Act.mask()));
+
+  var lsHi = landsatNdviMedian(geom, d.finHiverDeb, d.finHiverFinExcl);
+  var lsAct = landsatNdviMedian(geom, d.printempsDeb, d.printempsFinExcl);
+  var dLs = lsAct.subtract(lsHi).rename('delta_NDVI_LS').updateMask(lsHi.mask().and(lsAct.mask()));
+
+  return {
+    year: year,
+    dates: d,
+    s2Hi: s2Hi,
+    s2Act: s2Act,
+    idxHi: idxHi,
+    idxAct: idxAct,
+    deltaS2: deltaS2,
+    dwHi: dwHi,
+    dwAct: dwAct,
+    dDw: dDw,
+    s1Act: s1Act,
+    dS1: dS1,
+    lsAct: lsAct,
+    dLs: dLs
+  };
+}
 
 var USER_IGN_SURFACE_IMAGE_ID = '';
+var currentSeasonState = null;
 
 /** Indices 0→4 : valeur **min curseur→rouge**, **max curseur→vert** ; points intermédiaires sur l’échelle Δ */
 var PALETTE_DELTA = ['#a50026', '#f46d43', '#fee08b', '#a6d96a', '#1a9850'];
@@ -48,10 +102,25 @@ function deltaRgbSaturateExtents(singleBand, vmin, vmax, probMaskOptional) {
   });
 }
 
-/** Raster Δ à partir de l’entrée légende ; pour DW masque avec P(arbre) période actuelle (voir slider). */
-function buildRgbForDelta(ent, mn, mx, dwTreeProbMinJs) {
-  var maskDw = ent.id === 'dw' ? dwAct.gte(ee.Number(dwTreeProbMinJs)) : null;
+/** Masque Δ DW : seuil lu en **% prob. arbres printemps** (0–100) ; interne EE = /100 pour comparer à `dwAct`. */
+function buildRgbForDelta(ent, mn, mx, dwTreeProbMinPct) {
+  var maskDw = null;
+  if (ent.id === 'dw' && currentSeasonState) {
+    maskDw = currentSeasonState.dwAct.gte(ee.Number(dwTreeProbMinPct).divide(100));
+  }
   return deltaRgbSaturateExtents(ent.image, mn, mx, maskDw);
+}
+
+function bindLegendImages(state) {
+  legendEntries.forEach(function (e) {
+    if (e.bandKey) e.image = state.deltaS2.select(e.bandKey);
+    /** Δ en pp = (P_printemps − P_hiver) × 100 — même carte qu’avec probas 0–1, échelle % */
+    else if (e.id === 'dw') {
+      e.image = state.dDw.multiply(100).rename('DW_delta_pp');
+    }
+    else if (e.id === 's1') e.image = state.dS1;
+    else if (e.id === 'ls') e.image = state.dLs;
+  });
 }
 
 function printMeanStd(img, geom, scale, titre) {
@@ -196,16 +265,6 @@ function printIgnEtLidarHdAuPoint(pt) {
   print('7) Code Editor EE ne lit pas les .laz → CHM importé via USER_IGN_SURFACE_IMAGE_ID');
 }
 
-// ═══ Composites ═══════════════════════════════════════════════════════════
-var s2Hi = s2MedianComposite(roi, FIN_HIVER_DEB, FIN_HIVER_FIN);
-var s2Act = s2MedianComposite(roi, PRINTEMPS_RECENT_DEB, AUJOURD_HUI_EXCLUSIVE);
-
-var idxHi = s2AgronomicIndices(s2Hi.med);
-var idxAct = s2AgronomicIndices(s2Act.med);
-
-var maskCommon = idxHi.mask().and(idxAct.mask());
-var deltaS2 = idxAct.subtract(idxHi).updateMask(maskCommon);
-
 var nameS2 = ['NDVI', 'EVI', 'SAVI', 'OSAVI', 'MSAVI2', 'GNDVI', 'NDMI', 'NDRE', 'NDWI_McF', 'CIgreen'];
 var defaultsS2 = {
   NDVI: { min: -0.15, max: 0.42 },
@@ -220,53 +279,91 @@ var defaultsS2 = {
   CIgreen: { min: -0.35, max: 0.9 }
 };
 
-var dwHi = dwTreesMeanBetween(roi, FIN_HIVER_DEB, FIN_HIVER_FIN);
-var dwAct = dwTreesMeanBetween(roi, PRINTEMPS_RECENT_DEB, AUJOURD_HUI_EXCLUSIVE);
-var dDw = dwAct.subtract(dwHi).rename('delta_trees').updateMask(dwHi.mask().and(dwAct.mask()));
-
-var s1Hi = s1MedianRatioBetween(roi, FIN_HIVER_DEB, FIN_HIVER_FIN);
-var s1Act = s1MedianRatioBetween(roi, PRINTEMPS_RECENT_DEB, AUJOURD_HUI_EXCLUSIVE);
-var dS1 = s1Act.subtract(s1Hi).rename('delta_VH_VV').updateMask(s1Hi.mask().and(s1Act.mask()));
-
-var lsHi = landsatNdviMedian(roi, FIN_HIVER_DEB, FIN_HIVER_FIN);
-var lsAct = landsatNdviMedian(roi, PRINTEMPS_RECENT_DEB, AUJOURD_HUI_EXCLUSIVE);
-var dLs = lsAct.subtract(lsHi).rename('delta_NDVI_LS').updateMask(lsHi.mask().and(lsAct.mask()));
+/** Années disponibles dans le sélecteur (ajuster selon besoin). Dynamic World depuis ~été 2020. */
+var ANNEE_DEFAUT = 2026;
+var ANNEES_DISPONIBLES = [2020, 2021, 2022, 2023, 2024, 2025, 2026];
 
 var ign = ignRgeAlti(roi);
-
 var woodPal = ['f7f7f7', 'd9f0d1', '7fbc41', '2d731d', '#0d3d0d'];
 
-/** Entrées pour la légende interactive : { id, label, eeImage, vis, layerRef rempli après add } */
+/** Entrées légende : `bandKey` pour S2, sinon id dw / s1 / ls */
 var legendEntries = [];
 
 function visDelta(def) {
   return { min: def.min, max: def.max, palette: PALETTE_DELTA };
 }
 
-function pushEntry(id, label, img, def) {
+nameS2.forEach(function (key) {
   legendEntries.push({
-    id: id,
-    label: label,
-    image: img,
-    vis: visDelta(def),
-    defaultVis: def,
+    bandKey: key,
+    id: 's2_' + key,
+    label: 'Δ S2 ' + key,
+    image: null,
+    vis: visDelta(defaultsS2[key]),
+    defaultVis: defaultsS2[key],
     opacity: 0.92
   });
-}
-
-nameS2.forEach(function (key) {
-  pushEntry('s2_' + key, 'Δ S2 ' + key, deltaS2.select(key), defaultsS2[key]);
 });
-pushEntry('dw', 'Δ Dynamic World P(arbre)', dDw, { min: -0.15, max: 0.25 });
-pushEntry('s1', 'Δ S1 VH/VV (ratio)', dS1, { min: -0.12, max: 0.15 });
-pushEntry('ls', 'Δ Landsat NDVI', dLs, { min: -0.12, max: 0.28 });
+legendEntries.push({
+  id: 'dw',
+  label: 'Δ DW P(arbres) — pts de % (posterior modèle)',
+  image: null,
+  vis: visDelta({ min: -15, max: 28 }),
+  defaultVis: { min: -15, max: 28 },
+  opacity: 0.92
+});
+legendEntries.push({
+  id: 's1',
+  label: 'Δ S1 VH/VV (ratio)',
+  image: null,
+  vis: visDelta({ min: -0.12, max: 0.15 }),
+  defaultVis: { min: -0.12, max: 0.15 },
+  opacity: 0.92
+});
+legendEntries.push({
+  id: 'ls',
+  label: 'Δ Landsat NDVI',
+  image: null,
+  vis: visDelta({ min: -0.12, max: 0.28 }),
+  defaultVis: { min: -0.12, max: 0.28 },
+  opacity: 0.92
+});
+
+currentSeasonState = computeSeasonState(roi, ANNEE_DEFAUT);
+bindLegendImages(currentSeasonState);
 
 // ═══ Carte : couches Δ en premier (contrôlées par le panneau) ═════════════════
 Map.centerObject(roi, 13);
 
+/** Masque carte : seuil minimal sur **% prob. arbres** (fenêtre printemps), 0 à 80 %. */
+var DW_SPRING_PROBA_MIN_PCENT = 12;
+var sliderDwTreeProb = ui.Slider({
+  min: 0,
+  max: 80,
+  value: DW_SPRING_PROBA_MIN_PCENT,
+  step: 1,
+  style: { stretch: 'horizontal' }
+});
+
+var selectYear = ui.Select({
+  items: ANNEES_DISPONIBLES.map(function (y) {
+    return String(y);
+  }),
+  value: String(ANNEE_DEFAUT),
+  style: { stretch: 'horizontal' }
+});
+
+function redrawAllDeltaLayers() {
+  legendEntries.forEach(function (e) {
+    var rgb = buildRgbForDelta(e, e.vis.min, e.vis.max, sliderDwTreeProb.getValue());
+    e.layer.setEeObject(rgb);
+    e.layer.setOpacity(e.opacity);
+  });
+}
+
 legendEntries.forEach(function (e, i) {
   e.layer = Map.addLayer(
-    deltaRgbSaturateExtents(e.image, e.vis.min, e.vis.max),
+    buildRgbForDelta(e, e.vis.min, e.vis.max, sliderDwTreeProb.getValue()),
     null,
     e.label,
     i === 0,
@@ -283,16 +380,16 @@ var selectLayer = ui.Select({
 });
 
 var sliderMin = ui.Slider({
-  min: -0.6,
-  max: 0.6,
+  min: -100,
+  max: 100,
   value: legendEntries[0].vis.min,
   step: 0.01,
   style: { stretch: 'horizontal' }
 });
 
 var sliderMax = ui.Slider({
-  min: -0.6,
-  max: 0.8,
+  min: -100,
+  max: 100,
   value: legendEntries[0].vis.max,
   step: 0.01,
   style: { stretch: 'horizontal' }
@@ -326,7 +423,7 @@ function applyVisToEntry(ent) {
   ent.vis.max = mx;
   ent.vis.palette = PALETTE_DELTA;
   ent.opacity = sliderOpacity.getValue();
-  var rgb = deltaRgbSaturateExtents(ent.image, mn, mx);
+  var rgb = buildRgbForDelta(ent, mn, mx, sliderDwTreeProb.getValue());
   ent.layer.setEeObject(rgb);
   ent.layer.setOpacity(ent.opacity);
 }
@@ -364,6 +461,10 @@ sliderOpacity.onChange(function () {
   ent.layer.setOpacity(ent.opacity);
 });
 
+sliderDwTreeProb.onChange(function () {
+  redrawAllDeltaLayers();
+});
+
 var btnReset = ui.Button('Réinit. défaut', function () {
   var ent = currentEntry();
   ent.vis = visDelta(ent.defaultVis);
@@ -374,29 +475,90 @@ var btnReset = ui.Button('Réinit. défaut', function () {
 
 var legendPanel = ui.Panel([
   ui.Label('Légende Δ (ajuster stretch)', { fontWeight: 'bold' }),
+  ui.Label('Année — mêmes fenêtres calendaires (mars/avril) pour comparer les années.', {
+    fontSize: '11px'
+  }),
+  selectYear,
   ui.Label('Couleurs hors plage : saturées à rouge (min) ou à vert (max)', { fontSize: '11px' }),
-  ui.Label('Couche active', { fontSize: '11px' }),
+  ui.Label('Couche Δ active', { fontSize: '11px' }),
   selectLayer,
+  ui.Label('Min/max stretch : indices S2 sans unité ; Δ Dynamic World en points de % (pp).', {
+    fontSize: '11px'
+  }),
   ui.Label('Minimum (Δ)'),
   sliderMin,
   ui.Label('Maximum (Δ)'),
   sliderMax,
   ui.Label('Opacité'),
   sliderOpacity,
+  ui.Label(
+    'Seuil min prob. arbres printemps (% sur pixel, masque Δ DW)',
+    { fontSize: '11px' }
+  ),
+  sliderDwTreeProb,
   btnReset
 ], ui.Panel.Layout.flow('vertical'), { position: 'bottom-left', width: '320px' });
 
 Map.add(legendPanel);
 
 // ═══ Autres couches (hors panneau) ═══════════════════════════════════════════
-Map.addLayer(s2Act.med, { bands: ['B4', 'B3', 'B2'], min: 0, max: 2600 }, 'RGB S2 — période actuelle', false);
+var rgbVisS2Spr = { bands: ['B4', 'B3', 'B2'], min: 0, max: 2600 };
+var layerRgbS2Spring = Map.addLayer(
+  currentSeasonState.s2Act.med,
+  rgbVisS2Spr,
+  'RGB S2 — fenêtre printemps (année liste)',
+  false,
+  1
+);
+var layerNdviWinter = Map.addLayer(
+  currentSeasonState.idxHi.select('NDVI'),
+  { min: 0.08, max: 0.72, palette: woodPal },
+  'NDVI S2 — fin hiver',
+  false,
+  0.75
+);
+var layerNdviSpring = Map.addLayer(
+  currentSeasonState.idxAct.select('NDVI'),
+  { min: 0.1, max: 0.85, palette: woodPal },
+  'NDVI S2 — printemps',
+  false,
+  0.78
+);
+var layerS1Abs = Map.addLayer(
+  currentSeasonState.s1Act,
+  { min: 0.05, max: 0.65, palette: ['#2c1810', '#daa96a', '#2b6dff'] },
+  'S1 VH/VV — fenêtre printemps',
+  false,
+  0.65
+);
+var layerLsAbs = Map.addLayer(
+  currentSeasonState.lsAct,
+  { min: 0.1, max: 0.82, palette: woodPal },
+  'NDVI Landsat — fenêtre printemps',
+  false,
+  0.65
+);
 
-Map.addLayer(idxHi.select('NDVI'), { min: 0.08, max: 0.72, palette: woodPal }, 'NDVI S2 — fin hiver seul', false, 0.75);
-Map.addLayer(idxAct.select('NDVI'), { min: 0.1, max: 0.85, palette: woodPal }, 'NDVI S2 — actuel seul', false, 0.78);
+function refreshAuxiliaryLayers(state) {
+  layerRgbS2Spring.setEeObject(state.s2Act.med);
+  layerRgbS2Spring.setVisParams(rgbVisS2Spr);
+  layerNdviWinter.setEeObject(state.idxHi.select('NDVI'));
+  layerNdviWinter.setVisParams({ min: 0.08, max: 0.72, palette: woodPal });
+  layerNdviSpring.setEeObject(state.idxAct.select('NDVI'));
+  layerNdviSpring.setVisParams({ min: 0.1, max: 0.85, palette: woodPal });
+  layerS1Abs.setEeObject(state.s1Act);
+  layerS1Abs.setVisParams({ min: 0.05, max: 0.65, palette: ['#2c1810', '#daa96a', '#2b6dff'] });
+  layerLsAbs.setEeObject(state.lsAct);
+  layerLsAbs.setVisParams({ min: 0.1, max: 0.82, palette: woodPal });
+}
 
-Map.addLayer(s1Act, { min: 0.05, max: 0.65, palette: ['#2c1810', '#daa96a', '#2b6dff'] }, 'S1 VH/VV — actuel (absolu)', false, 0.65);
-
-Map.addLayer(lsAct, { min: 0.1, max: 0.82, palette: woodPal }, 'NDVI Landsat — actuel', false, 0.65);
+selectYear.onChange(function (yearStr) {
+  var y = parseInt(yearStr, 10);
+  currentSeasonState = computeSeasonState(roi, y);
+  bindLegendImages(currentSeasonState);
+  redrawAllDeltaLayers();
+  refreshAuxiliaryLayers(currentSeasonState);
+});
 
 Map.addLayer(ign.mnt,
   { min: 60, max: 220, palette: ['#2d5016', '#7d9f5c', '#c4c4a8', '#988f82'] },
@@ -427,28 +589,37 @@ Map.addLayer(
 
 printIgnEtLidarHdAuPoint(point);
 
-print('════════ Fenêtres ════════');
-print('Fin hiver :', FIN_HIVER_DEB, '→', FIN_HIVER_FIN);
-print('Actuel :', PRINTEMPS_RECENT_DEB, '→', AUJOURD_HUI_EXCLUSIVE);
+print('════════ Fenêtre calendaires (identiques chaque année, année = liste) ════════');
+var _d = currentSeasonState.dates;
+print('Fin hiver :', _d.finHiverDeb, '→', _d.finHiverFinExcl, '(fin excl.)');
+print('Printemps comparé :', _d.printempsDeb, '→', _d.printempsFinExcl, '(fin excl.)');
+print('Année courante carte :', currentSeasonState.year);
 
-print('──────── Stats buffer 2 km (Δ principaux) ────────');
-printMeanStd(deltaS2.select('NDVI'), roi, 20, 'Δ NDVI');
-printMeanStd(deltaS2.select('EVI'), roi, 20, 'Δ EVI');
-printMeanStd(deltaS2.select('NDMI'), roi, 20, 'Δ NDMI');
-printMeanStd(dDw, roi, 10, 'Δ DW trees');
-printMeanStd(dS1, roi, 10, 'Δ S1 ratio');
-printMeanStd(dLs, roi, 30, 'Δ Landsat NDVI');
+print('──────── Stats buffer 2 km (Δ principaux) — même année que la liste ────────');
+printMeanStd(currentSeasonState.deltaS2.select('NDVI'), roi, 20, 'Δ NDVI');
+printMeanStd(currentSeasonState.deltaS2.select('EVI'), roi, 20, 'Δ EVI');
+printMeanStd(currentSeasonState.deltaS2.select('NDMI'), roi, 20, 'Δ NDMI');
+printMeanStd(
+  currentSeasonState.dDw.multiply(100).rename('DW_delta_pp'),
+  roi,
+  10,
+  'Δ DW P(arbres) — points de % (pp)'
+);
+printMeanStd(currentSeasonState.dS1, roi, 10, 'Δ S1 ratio');
+printMeanStd(currentSeasonState.dLs, roi, 30, 'Δ Landsat NDVI');
 
-printMeanStd(idxHi.select('NDVI'), roi, 20, 'NDVI fin hiver');
-printMeanStd(idxAct.select('NDVI'), roi, 20, 'NDVI actuel');
+printMeanStd(currentSeasonState.idxHi.select('NDVI'), roi, 20, 'NDVI fin hiver');
+printMeanStd(currentSeasonState.idxAct.select('NDVI'), roi, 20, 'NDVI printemps');
 
-print('Nb S2 fin hiver :', s2Hi.nb);
-print('Nb S2 actuel :', s2Act.nb);
-print('Nb DW actuel :',
+print('Nb S2 fin hiver :', currentSeasonState.s2Hi.nb);
+print('Nb S2 fenêtre printemps :', currentSeasonState.s2Act.nb);
+print(
+  'Nb DW fenêtre printemps :',
   ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
     .filterBounds(roi)
-    .filterDate(PRINTEMPS_RECENT_DEB, AUJOURD_HUI_EXCLUSIVE)
-    .size());
+    .filterDate(_d.printempsDeb, _d.printempsFinExcl)
+    .size()
+);
 
 printMeanStd(ign.mnt, roi, 10, 'IGN MNT (m)');
 printMeanStd(ign.slope, roi, 10, 'Pente (°)');
