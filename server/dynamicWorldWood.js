@@ -15,25 +15,33 @@ function mapDwWoodProb(img) {
 }
 
 function dwWoodMeanBetween(geom, deb, fin) {
-  return ee
-    .ImageCollection('GOOGLE/DYNAMICWORLD/V1')
+  var col = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
     .filterBounds(geom)
     .filterDate(deb, fin)
-    .map(mapDwWoodProb)
-    .mean()
-    .clip(geom)
-    .rename('tree_prob');
+    .map(mapDwWoodProb);
+  var meanImg = col.mean().clip(geom).rename('tree_prob');
+  var emptyImg = ee
+    .Image(0)
+    .float()
+    .rename('tree_prob')
+    .mask(ee.Image(0))
+    .clip(geom);
+  return ee.Image(ee.Algorithms.If(col.size().gt(0), meanImg, emptyImg));
 }
 
 function dwWoodProbMeanWindow(geom, t0, t1) {
-  return ee
-    .ImageCollection('GOOGLE/DYNAMICWORLD/V1')
+  var col = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
     .filterBounds(geom)
     .filterDate(t0, t1)
-    .map(mapDwWoodProb)
-    .mean()
-    .clip(geom)
-    .rename('tree_prob');
+    .map(mapDwWoodProb);
+  var meanImg = col.mean().clip(geom).rename('tree_prob');
+  var emptyImg = ee
+    .Image(0)
+    .float()
+    .rename('tree_prob')
+    .mask(ee.Image(0))
+    .clip(geom);
+  return ee.Image(ee.Algorithms.If(col.size().gt(0), meanImg, emptyImg));
 }
 
 module.exports = { mapDwWoodProb, dwWoodMeanBetween, dwWoodProbMeanWindow };

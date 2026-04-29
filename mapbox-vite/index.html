@@ -11,6 +11,14 @@
       <h1>Densité forêt Δ</h1>
       <p class="muted">Calques EE via API locale (<code>/api/map</code>). Script de réf. :</p>
       <p><a href="/reference/densite_foret_multicapteurs_gee.js" target="_blank" rel="noreferrer">reference/densite_foret_multicapteurs_gee.js</a></p>
+      <fieldset class="study-site">
+        <legend>Site d’étude (WGS84)</legend>
+        <label>Longitude ° <input type="number" id="studyLon" step="any" autocomplete="off" /></label>
+        <label>Latitude ° <input type="number" id="studyLat" step="any" autocomplete="off" /></label>
+        <label>Rayon ROI (m) <input type="number" id="studyBufferM" step="50" min="100" max="500000" /></label>
+        <button type="button" id="applyStudySite">Recalculer les cartes (Δ &amp; couches)</button>
+        <p class="muted small">Ou cliquer sur la carte pour placer le point, puis bouton ci-dessus.</p>
+      </fieldset>
       <label>Année <select id="year"></select></label>
       <label>Δ actif <select id="deltaLayer"></select></label>
       <label>Min Δ <input type="number" id="vmin" step="any" /></label>

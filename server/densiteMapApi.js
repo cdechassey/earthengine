@@ -23,6 +23,24 @@ function mountDensiteMap(app) {
     }
   });
 
+  app.get('/api/map/timeline/coverage', async (req, res, next) => {
+    const year = Number(req.query.year);
+    try {
+      await ensureEE();
+      const y = Number.isFinite(year) ? year : mirror.ANNEE_DEFAUT;
+      const covRaw = req.query.coverageSource != null ? String(req.query.coverageSource).trim() : 's2';
+      const cov = covRaw.toLowerCase() === 'dw' ? 'dw' : 's2';
+      const debug =
+        req.query.debug === '1' || String(req.query.debug).toLowerCase() === 'true';
+      const payload = await mirror.getTimelineCoverage(y, cov, {
+        includeWeeksDetail: debug,
+      });
+      res.json(payload);
+    } catch (e) {
+      next(e);
+    }
+  });
+
   app.get('/api/map/timeline/weeks', async (req, res, next) => {
     const year = Number(req.query.year);
     try {
@@ -37,6 +55,8 @@ function mountDensiteMap(app) {
   app.get('/api/map/tiles/delta/thumb', async (req, res, next) => {
     const year = Number(req.query.year);
     const isoWeekRaw = req.query.isoWeek != null ? String(req.query.isoWeek) : '';
+    const actDebRaw = req.query.actDeb != null ? String(req.query.actDeb).trim() : '';
+    const actFinRaw = req.query.actFinExcl != null ? String(req.query.actFinExcl).trim() : '';
     const layerId = String(req.query.layerId || 's2_NDVI');
     const vminRaw = req.query.vmin;
     const vmaxRaw = req.query.vmax;
@@ -58,14 +78,29 @@ function mountDensiteMap(app) {
         }
       }
 
-      const payload = await mirror.getDeltaThumbUrl({
-        year: Number.isFinite(year) ? year : mirror.ANNEE_DEFAUT,
-        layerId,
-        vmin: defMin,
-        vmax: defMax,
-        dwProbMinPct,
-        isoWeek: isoWeekRaw,
-      });
+      const hasAct = actDebRaw !== '' && actFinRaw !== '';
+      const iwS = req.query.isoWeekStart != null ? String(req.query.isoWeekStart).trim() : '';
+      const iwE = req.query.isoWeekEnd != null ? String(req.query.isoWeekEnd).trim() : '';
+
+      const payload = await mirror.getDeltaThumbUrl(
+        Object.assign(
+          {
+            year: Number.isFinite(year) ? year : mirror.ANNEE_DEFAUT,
+            layerId,
+            vmin: defMin,
+            vmax: defMax,
+            dwProbMinPct,
+          },
+          hasAct
+            ? {
+                actDeb: actDebRaw,
+                actFinExcl: actFinRaw,
+                isoWeekStart: iwS !== '' ? iwS : undefined,
+                isoWeekEnd: iwE !== '' ? iwE : undefined,
+              }
+            : { isoWeek: isoWeekRaw || null }
+        )
+      );
 
       res.json(payload);
     } catch (e) {
@@ -75,9 +110,18 @@ function mountDensiteMap(app) {
 
   app.get('/api/map/tiles/delta', async (req, res, next) => {
     const year = Number(req.query.year);
-    const isoWeekRaw = req.query.isoWeek != null && String(req.query.isoWeek).trim() !== ''
-      ? String(req.query.isoWeek)
-      : null;
+    const isoWeekRaw =
+      req.query.isoWeek != null && String(req.query.isoWeek).trim() !== ''
+        ? String(req.query.isoWeek)
+        : null;
+    const actDebRaw =
+      req.query.actDeb != null && String(req.query.actDeb).trim() !== ''
+        ? String(req.query.actDeb).trim()
+        : '';
+    const actFinRaw =
+      req.query.actFinExcl != null && String(req.query.actFinExcl).trim() !== ''
+        ? String(req.query.actFinExcl).trim()
+        : '';
     const layerId = String(req.query.layerId || 's2_NDVI');
     const vminRaw = req.query.vmin;
     const vmaxRaw = req.query.vmax;
@@ -99,14 +143,35 @@ function mountDensiteMap(app) {
         }
       }
 
-      const payload = await mirror.getDeltaTileStack({
-        year: Number.isFinite(year) ? year : mirror.ANNEE_DEFAUT,
-        layerId,
-        vmin: defMin,
-        vmax: defMax,
-        dwProbMinPct,
-        isoWeek: isoWeekRaw,
-      });
+      const hasAct = actDebRaw !== '' && actFinRaw !== '';
+      const iwS =
+        req.query.isoWeekStart != null && String(req.query.isoWeekStart).trim() !== ''
+          ? String(req.query.isoWeekStart).trim()
+          : '';
+      const iwE =
+        req.query.isoWeekEnd != null && String(req.query.isoWeekEnd).trim() !== ''
+          ? String(req.query.isoWeekEnd).trim()
+          : '';
+
+      const payload = await mirror.getDeltaTileStack(
+        Object.assign(
+          {
+            year: Number.isFinite(year) ? year : mirror.ANNEE_DEFAUT,
+            layerId,
+            vmin: defMin,
+            vmax: defMax,
+            dwProbMinPct,
+          },
+          hasAct
+            ? {
+                actDeb: actDebRaw,
+                actFinExcl: actFinRaw,
+                isoWeekStart: iwS !== '' ? iwS : undefined,
+                isoWeekEnd: iwE !== '' ? iwE : undefined,
+              }
+            : { isoWeek: isoWeekRaw || null }
+        )
+      );
 
       res.json(payload);
     } catch (e) {

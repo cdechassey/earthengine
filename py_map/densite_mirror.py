@@ -7,7 +7,9 @@ densite_foret_multicapteurs_gee.js (POINT_GPS_WGS84, roi = point.buffer(2000)).
 
 from __future__ import annotations
 
+import contextvars
 import os
+import time
 from typing import Any
 
 import ee
@@ -43,13 +45,47 @@ def _vis_delta(d: dict[str, float]) -> dict[str, Any]:
     return {"min": d["min"], "max": d["max"], "palette": PALETTE_DELTA}
 
 
-def site_context() -> dict[str, Any]:
+SITE_CONTEXT_OVERRIDE: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
+    "densite_site_ctx",
+    default=None,
+)
+
+
+def _site_from_environment() -> dict[str, Any]:
     lon = float(os.environ.get("EE_LON") or DEFAULT_LON)
     lat = float(os.environ.get("EE_LAT") or DEFAULT_LAT)
     buff = int(os.environ.get("EE_BUFFER_M") or DEFAULT_BUFFER_M)
     pt = ee.Geometry.Point([lon, lat])
     roi = pt.buffer(buff)
     return {"lon": lon, "lat": lat, "buffer_m": buff, "point": pt, "roi": roi}
+
+
+def site_context() -> dict[str, Any]:
+    o = SITE_CONTEXT_OVERRIDE.get()
+    if o is not None:
+        return o
+    return _site_from_environment()
+
+
+def make_site_override(
+    lon: float | None,
+    lat: float | None,
+    buffer_m: int | None,
+) -> dict[str, Any]:
+    """Fusionne surcharge(s) avec les défauts env ; relance point + roi EE."""
+    base = _site_from_environment()
+    lo = float(lon) if lon is not None else float(base["lon"])
+    la = float(lat) if lat is not None else float(base["lat"])
+    buff = int(buffer_m) if buffer_m is not None else int(base["buffer_m"])
+    if not (-180.0 <= lo <= 180.0):
+        raise ValueError("Longitude invalide (-180 … 180).")
+    if not (-90.0 <= la <= 90.0):
+        raise ValueError("Latitude invalide (-90 … 90).")
+    if not (100 <= buff <= 500_000):
+        raise ValueError("Buffer hors plage (100 … 500000 m).")
+    pt = ee.Geometry.Point([lo, la])
+    roi = pt.buffer(buff)
+    return {"lon": lo, "lat": la, "buffer_m": buff, "point": pt, "roi": roi}
 
 
 def season_dates_for_year(year: int) -> dict[str, str]:
@@ -127,15 +163,22 @@ def _dw_wood_prob_image(img: ee.Image) -> ee.Image:
 
 
 def dw_trees_mean_between(geom: ee.Geometry, deb: str, fin: str) -> ee.Image:
-    return (
+    """Moyenne DW ; si aucune scène dans la fenêtre, image 1 bande masquée (évite .mean() sans bande puis .gte erreur EE)."""
+    col = (
         ee.ImageCollection("GOOGLE/DYNAMICWORLD/V1")
         .filterBounds(geom)
         .filterDate(deb, fin)
         .map(_dw_wood_prob_image)
-        .mean()
-        .clip(geom)
-        .rename("tree_prob")
     )
+    mean_img = col.mean().clip(geom).rename("tree_prob")
+    empty_img = (
+        ee.Image.constant(0)
+        .float()
+        .rename("tree_prob")
+        .mask(ee.Image.constant(0))
+        .clip(geom)
+    )
+    return ee.Image(ee.Algorithms.If(col.size().gt(0), mean_img, empty_img))
 
 
 def _s1_lin(im: ee.Image) -> ee.Image:
@@ -302,10 +345,86 @@ def delta_rgb_saturate_extents(
     )
 
 
-def compute_state_for_delta_params(
-    roi: ee.Geometry, year: int, iso_week: int | str | None
-) -> tuple[dict[str, Any], int | None, str | None]:
+def _valid_act_window_in_year(act_deb: str, act_fin_excl: str, calendar_year: int) -> bool:
+    ys = str(calendar_year)
+    if (
+        len(act_deb) >= 10
+        and len(act_fin_excl) >= 10
+        and act_deb[:4] == ys
+        and act_fin_excl[:4] == ys
+        and act_deb < act_fin_excl
+    ):
+        return True
+    return False
+
+
+def _format_inclusive_act_week_label(act_deb: str, act_fin_excl: str) -> str:
+    from datetime import date, timedelta
+
+    try:
+        d0 = date.fromisoformat(act_deb[:10])
+        end = date.fromisoformat(act_fin_excl[:10]) - timedelta(days=1)
+        mo = (
+            "janv.",
+            "févr.",
+            "mars",
+            "avr.",
+            "mai",
+            "juin",
+            "juil.",
+            "août",
+            "sept.",
+            "oct.",
+            "nov.",
+            "déc.",
+        )
+        return (
+            f"{d0.day} {mo[d0.month - 1]} {d0.year} → {end.day} {mo[end.month - 1]} {end.year}"
+        )
+    except Exception:
+        return ""
+
+
+def _s2_masked_scene_count(geom: ee.Geometry, deb: str, fin: str):
+    col = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(geom)
+        .filterDate(deb, fin)
+        .filter(ee.Filter.lte("CLOUDY_PIXEL_PERCENTAGE", 85))
+        .map(mask_s2_sr)
+    )
+    return col.size()
+
+
+def _dw_scene_count_between(geom: ee.Geometry, deb: str, fin: str):
+    return ee.ImageCollection("GOOGLE/DYNAMICWORLD/V1").filterBounds(geom).filterDate(deb, fin).size()
+
+
+def resolve_delta_compute(
+    roi: ee.Geometry,
+    year: int,
+    iso_week: int | str | None = None,
+    *,
+    act_deb: str | None = None,
+    act_fin_excl: str | None = None,
+    iso_week_start: int | None = None,
+    iso_week_end: int | None = None,
+) -> dict[str, Any]:
     y = int(year) if year else ANNEE_DEFAUT
+    adb = act_deb.strip() if isinstance(act_deb, str) else ""
+    afn = act_fin_excl.strip() if isinstance(act_fin_excl, str) else ""
+    if adb and afn and _valid_act_window_in_year(adb, afn, y):
+        wlab = _format_inclusive_act_week_label(adb, afn)
+        st = compute_season_state_act_window(roi, y, adb, afn)
+        return {
+            "state": st,
+            "isoWeek": None,
+            "weekLabel": ("Δ fenêtre · " + wlab) if wlab else None,
+            "actDeb": adb,
+            "actFinExcl": afn,
+            "isoWeekStart": iso_week_start,
+            "isoWeekEnd": iso_week_end,
+        }
     raw = "" if iso_week is None else str(iso_week).strip()
     iw: int | None = None
     if raw != "":
@@ -316,9 +435,32 @@ def compute_state_for_delta_params(
     if iw is not None and 1 <= iw <= 53:
         aw = tw.act_window_from_iso_week(y, iw)
         st = compute_season_state_act_window(roi, y, aw["actDeb"], aw["actFinExcl"])
-        return st, iw, tw.format_week_label(y, iw)
+        return {
+            "state": st,
+            "isoWeek": iw,
+            "weekLabel": tw.format_week_label(y, iw),
+            "actDeb": aw["actDeb"],
+            "actFinExcl": aw["actFinExcl"],
+            "isoWeekStart": iw,
+            "isoWeekEnd": iw,
+        }
     st = compute_season_state(roi, y)
-    return st, None, None
+    return {
+        "state": st,
+        "isoWeek": None,
+        "weekLabel": None,
+        "actDeb": None,
+        "actFinExcl": None,
+        "isoWeekStart": None,
+        "isoWeekEnd": None,
+    }
+
+
+def compute_state_for_delta_params(
+    roi: ee.Geometry, year: int, iso_week: int | str | None
+) -> tuple[dict[str, Any], int | None, str | None]:
+    r = resolve_delta_compute(roi, year, iso_week)
+    return r["state"], r["isoWeek"], r["weekLabel"]
 
 
 def _rgb_thumb_url(rgb: ee.Image, roi: ee.Geometry) -> str:
@@ -364,6 +506,13 @@ def get_config() -> dict[str, Any]:
         "bufferM": ctx["buffer_m"],
         "paletteDelta": PALETTE_DELTA,
         "dwProbDefaultPct": 60,
+        "timelineMode": "coverage"
+        if (os.environ.get("MAP_TIMELINE_MODE") or "iso").strip().lower() == "coverage"
+        else "iso",
+        "timelineCoverageSourceDefault": "dw"
+        if (os.environ.get("MAP_TIMELINE_COVERAGE_SOURCE") or "s2").strip().lower()
+        == "dw"
+        else "s2",
         "legend": [
             {
                 "id": e["id"],
@@ -529,16 +678,47 @@ def get_delta_tile_stack(
     vmax: float,
     dw_prob_min_pct: float,
     iso_week: int | str | None = None,
+    act_deb: str | None = None,
+    act_fin_excl: str | None = None,
+    iso_week_start: str | int | None = None,
+    iso_week_end: str | int | None = None,
 ) -> dict[str, Any]:
     ctx = site_context()
     roi = ctx["roi"]
     y = int(year) if year else ANNEE_DEFAUT
-    st, iw, wlabel = compute_state_for_delta_params(roi, y, iso_week)
+
+    def _parse_maybe_int(o: Any) -> int | None:
+        if o is None or o == "":
+            return None
+        try:
+            v = int(str(o).strip())
+        except ValueError:
+            return None
+        return v if 1 <= v <= 53 else None
+
+    iw_s = _parse_maybe_int(iso_week_start)
+    iw_e = _parse_maybe_int(iso_week_end)
+
+    adb = act_deb.strip() if isinstance(act_deb, str) and act_deb.strip() else None
+    afn = act_fin_excl.strip() if isinstance(act_fin_excl, str) and act_fin_excl.strip() else None
+
+    r = resolve_delta_compute(
+        roi,
+        y,
+        None if adb and afn else iso_week,
+        act_deb=adb,
+        act_fin_excl=afn,
+        iso_week_start=iw_s,
+        iso_week_end=iw_e,
+    )
+    st = r["state"]
     schemas = create_legend_schemas()
     bind_legend_images(st, schemas)
     ent = find_legend_entry(schemas, layer_id or "s2_NDVI")
     rgb = build_rgb_for_delta(ent, float(vmin), float(vmax), float(dw_prob_min_pct), st)
     tpl = get_map_tile_url_template(rgb, {})
+    iw = r.get("isoWeek")
+    wlab = r.get("weekLabel")
     return {
         "year": y,
         "layerId": ent["id"],
@@ -549,7 +729,11 @@ def get_delta_tile_stack(
         "center": [ctx["lat"], ctx["lon"]],
         "zoom": 13,
         "isoWeek": iw,
-        "weekLabel": wlabel,
+        "weekLabel": wlab,
+        "actDeb": r.get("actDeb"),
+        "actFinExcl": r.get("actFinExcl"),
+        "isoWeekStart": r.get("isoWeekStart"),
+        "isoWeekEnd": r.get("isoWeekEnd"),
     }
 
 
@@ -561,11 +745,39 @@ def get_delta_thumb_url(
     vmax: float,
     dw_prob_min_pct: float,
     iso_week: int | str | None,
+    act_deb: str | None = None,
+    act_fin_excl: str | None = None,
+    iso_week_start: str | int | None = None,
+    iso_week_end: str | int | None = None,
 ) -> dict[str, Any]:
     ctx = site_context()
     roi = ctx["roi"]
     y = int(year) if year else ANNEE_DEFAUT
-    st, iw, wlabel = compute_state_for_delta_params(roi, y, iso_week)
+
+    def _parse_maybe_int(o: Any) -> int | None:
+        if o is None or o == "":
+            return None
+        try:
+            v = int(str(o).strip())
+        except ValueError:
+            return None
+        return v if 1 <= v <= 53 else None
+
+    iw_s = _parse_maybe_int(iso_week_start)
+    iw_e = _parse_maybe_int(iso_week_end)
+    adb = act_deb.strip() if isinstance(act_deb, str) and act_deb.strip() else None
+    afn = act_fin_excl.strip() if isinstance(act_fin_excl, str) and act_fin_excl.strip() else None
+
+    r = resolve_delta_compute(
+        roi,
+        y,
+        None if adb and afn else iso_week,
+        act_deb=adb,
+        act_fin_excl=afn,
+        iso_week_start=iw_s,
+        iso_week_end=iw_e,
+    )
+    st = r["state"]
     schemas = create_legend_schemas()
     bind_legend_images(st, schemas)
     ent = find_legend_entry(schemas, layer_id or "s2_NDVI")
@@ -576,9 +788,150 @@ def get_delta_thumb_url(
         "layerId": ent["id"],
         "label": ent["label"],
         "thumbUrl": thumb,
-        "isoWeek": iw,
-        "weekLabel": wlabel,
+        "isoWeek": r.get("isoWeek"),
+        "weekLabel": r.get("weekLabel"),
+        "actDeb": r.get("actDeb"),
+        "actFinExcl": r.get("actFinExcl"),
+        "isoWeekStart": r.get("isoWeekStart"),
+        "isoWeekEnd": r.get("isoWeekEnd"),
     }
+
+
+_COVERAGE_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _coverage_ttl_sec() -> float:
+    try:
+        return max(
+            60.0, float(os.environ.get("MAP_TIMELINE_COVERAGE_CACHE_SEC") or "21600")
+        )
+    except ValueError:
+        return 21600.0
+
+
+def _timeline_segment_merged(year: int, iso_s: int, iso_e: int) -> dict[str, Any]:
+    aw_s = tw.act_window_from_iso_week(year, iso_s)
+    aw_e = tw.act_window_from_iso_week(year, iso_e)
+    n = iso_e - iso_s + 1
+    if iso_s == iso_e:
+        label = tw.format_week_label(year, iso_s)
+    else:
+        ext = _format_inclusive_act_week_label(aw_s["actDeb"], aw_e["actFinExcl"])
+        label = f"S{iso_s}–S{iso_e} · {n} sem."
+        if ext:
+            label = f"{label} · {ext}"
+    return {
+        "isoWeekStart": iso_s,
+        "isoWeekEnd": iso_e,
+        "actDeb": aw_s["actDeb"],
+        "actFinExcl": aw_e["actFinExcl"],
+        "weekCount": n,
+        "label": label,
+    }
+
+
+def _timeline_segments_from_counted(year: int, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Un segment par semaine ISO avec données (grille semaine-par-semaine, sans fusion consécutive)."""
+    valid: list[int] = []
+    for row in rows:
+        try:
+            iw = int(row.get("isoWeek", 0))
+            ic = int(row.get("imageCount", 0))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= iw <= 53 and ic > 0:
+            valid.append(iw)
+    valid.sort()
+    return [_timeline_segment_merged(year, w, w) for w in valid]
+
+
+def _fetch_week_coverage_rows(
+    roi: ee.Geometry,
+    year: int,
+    iso_lo: int,
+    iso_hi: int,
+    coverage_src: str,
+) -> list[dict[str, Any]]:
+    feats: list[ee.Feature] = []
+    src = coverage_src.strip().lower()
+    cs = src if src == "dw" else "s2"
+    for w in range(iso_lo, iso_hi + 1):
+        aw = tw.act_window_from_iso_week(year, w)
+        cnt = (
+            _dw_scene_count_between(roi, aw["actDeb"], aw["actFinExcl"])
+            if cs == "dw"
+            else _s2_masked_scene_count(roi, aw["actDeb"], aw["actFinExcl"])
+        )
+        feats.append(
+            ee.Feature(
+                None,
+                {
+                    "isoWeek": w,
+                    "actDeb": aw["actDeb"],
+                    "actFinExcl": aw["actFinExcl"],
+                    "imageCount": cnt,
+                },
+            )
+        )
+    fc = ee.FeatureCollection(feats)
+    info = fc.getInfo()
+    rows_out: list[dict[str, Any]] = []
+    if not isinstance(info, dict):
+        raise RuntimeError("Réponse EE vide (timeline/coverage).")
+    for ft in info.get("features", []):
+        pr = (ft.get("properties") or {}) if isinstance(ft, dict) else {}
+        rows_out.append(
+            {
+                "isoWeek": int(pr.get("isoWeek", 0) or 0),
+                "actDeb": str(pr.get("actDeb") or ""),
+                "actFinExcl": str(pr.get("actFinExcl") or ""),
+                "imageCount": int(pr.get("imageCount", 0) or 0),
+            }
+        )
+    return rows_out
+
+
+def get_timeline_coverage(
+    year: int | str | None,
+    coverage_source: str = "s2",
+    *,
+    include_weeks_detail: bool = False,
+) -> dict[str, Any]:
+    ctx = site_context()
+    roi = ctx["roi"]
+    lon = float(ctx["lon"])
+    lat = float(ctx["lat"])
+    buf = int(ctx["buffer_m"])
+    y = int(year) if year not in (None, "") else ANNEE_DEFAUT
+    cs_raw = coverage_source.strip().lower() if coverage_source else "s2"
+    src = "dw" if cs_raw == "dw" else "s2"
+    lo = tw.iso_week_bound_min()
+    hi = tw.iso_week_bound_max()
+    if lo > hi:
+        lo, hi = hi, lo
+    key = "|".join(str(x) for x in [lon, lat, buf, y, lo, hi, src])
+    now = time.time()
+    hit = _COVERAGE_CACHE.get(key)
+    if hit and hit[0] > now:
+        cached = hit[1]
+        out_cached: dict[str, Any] = {
+            "year": y,
+            "coverageSource": src,
+            "segments": _timeline_segments_from_counted(y, cached),
+        }
+        if include_weeks_detail:
+            out_cached["weeksDetail"] = cached
+        return out_cached
+    rows = _fetch_week_coverage_rows(roi, y, lo, hi, src)
+    _COVERAGE_CACHE[key] = (now + _coverage_ttl_sec(), rows)
+    out_cov: dict[str, Any] = {
+        "year": y,
+        "coverageSource": src,
+        "segments": _timeline_segments_from_counted(y, rows),
+    }
+    if include_weeks_detail:
+        out_cov["weeksDetail"] = rows
+    return out_cov
 
 
 def get_timeline_weeks_meta(year: int | str | None) -> dict[str, Any]:

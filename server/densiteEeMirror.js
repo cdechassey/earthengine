@@ -63,13 +63,27 @@ function maskS2Sr(img) {
   return img.updateMask(noCloud).updateMask(ok);
 }
 
-function s2MedianComposite(geom, deb, fin) {
-  var col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+function s2FilteredStackedCollection(geom, deb, fin) {
+  return ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
     .filterBounds(geom)
     .filterDate(deb, fin)
     .filter(ee.Filter.lte('CLOUDY_PIXEL_PERCENTAGE', 85))
     .map(maskS2Sr);
+}
+
+function s2MedianComposite(geom, deb, fin) {
+  var col = s2FilteredStackedCollection(geom, deb, fin);
   return { med: col.median().clip(geom), nb: col.size() };
+}
+
+/** Nb de scènes S2 après mêmes filtres que [`s2MedianComposite`]. */
+function s2SceneCountMasked(geom, deb, fin) {
+  return s2FilteredStackedCollection(geom, deb, fin).size();
+}
+
+/** Nb d’instantanés Dynamic World (couverture « dw » pour la timeline). */
+function dwSceneCountBetween(geom, deb, fin) {
+  return ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1').filterBounds(geom).filterDate(deb, fin).size();
 }
 
 function s2AgronomicIndices(med) {
@@ -272,11 +286,84 @@ function hydrateUrlFormat(map) {
 }
 
 /**
- * Δ pour une fenêtre « actuelle » (printemps défaut ou semaine ISO).
- * @returns {{ state: Record<string, unknown>, isoWeek: number|null, weekLabel: string|null }}
+ * @returns {boolean}
  */
-function computeStateForDeltaParams(roi, year, isoWeekRaw) {
+function actDatesInYear(actDebStr, actFinStr, calendarYearStr) {
+  return (
+    actDebStr.length >= 10 &&
+    actFinStr.length >= 10 &&
+    String(actDebStr).slice(0, 4) === calendarYearStr &&
+    String(actFinStr).slice(0, 4) === calendarYearStr &&
+    actDebStr < actFinStr
+  );
+}
+
+function formatInclusiveActWeekLabel(actDebStr, actFinExclStr) {
+  try {
+    var fmt = new Intl.DateTimeFormat('fr-FR', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    var end = new Date(String(actFinExclStr).slice(0, 10) + 'T00:00:00.000Z');
+    end.setUTCDate(end.getUTCDate() - 1);
+    return (
+      fmt.format(new Date(actDebStr.slice(0, 10) + 'T00:00:00.000Z')) +
+      ' → ' +
+      fmt.format(end)
+    );
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
+ * @param {{
+ *   actDeb?: string;
+ *   actFinExcl?: string;
+ *   isoWeekStart?: number | null;
+ *   isoWeekEnd?: number | null;
+ * } | undefined | null} actWindowOpts
+ *
+ * Δ pour une fenêtre « actuelle » (printemps défaut, semaine ISO, ou fenêtre explicite).
+ * @returns {{
+ *   state: Record<string, unknown>,
+ *   isoWeek: number|null,
+ *   weekLabel: string|null,
+ *   actDeb?: string,
+ *   actFinExcl?: string,
+ *   isoWeekStart?: number|null,
+ *   isoWeekEnd?: number|null,
+ * }}
+ */
+function computeStateForDeltaParams(roi, year, isoWeekRaw, actWindowOpts) {
   var y = parseInt(String(year), 10) || ANNEE_DEFAUT;
+  var ys = String(y);
+  if (actWindowOpts && typeof actWindowOpts.actDeb === 'string' && typeof actWindowOpts.actFinExcl === 'string') {
+    var deb = actWindowOpts.actDeb.trim();
+    var fin = actWindowOpts.actFinExcl.trim();
+    if (
+      /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(deb) &&
+      /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(fin) &&
+      actDatesInYear(deb, fin, ys)
+    ) {
+      var wlab = formatInclusiveActWeekLabel(deb, fin);
+      return {
+        state: computeSeasonStateActWindow(roi, y, deb, fin),
+        isoWeek: null,
+        weekLabel: wlab ? 'Δ fenêtre · ' + wlab : null,
+        actDeb: deb,
+        actFinExcl: fin,
+        isoWeekStart:
+          typeof actWindowOpts.isoWeekStart === 'number'
+            ? actWindowOpts.isoWeekStart
+            : null,
+        isoWeekEnd:
+          typeof actWindowOpts.isoWeekEnd === 'number' ? actWindowOpts.isoWeekEnd : null,
+      };
+    }
+  }
   var raw = isoWeekRaw != null ? String(isoWeekRaw).trim() : '';
   var iw = raw !== '' ? parseInt(raw, 10) : NaN;
   if (Number.isFinite(iw) && iw >= 1 && iw <= 53) {
@@ -285,13 +372,43 @@ function computeStateForDeltaParams(roi, year, isoWeekRaw) {
       state: computeSeasonStateActWindow(roi, y, aw.actDeb, aw.actFinExcl),
       isoWeek: iw,
       weekLabel: timelineWeeks.formatWeekLabel(y, iw),
+      actDeb: aw.actDeb,
+      actFinExcl: aw.actFinExcl,
+      isoWeekStart: iw,
+      isoWeekEnd: iw,
     };
   }
   return {
     state: computeSeasonState(roi, y),
     isoWeek: null,
     weekLabel: null,
+    actDeb: null,
+    actFinExcl: null,
+    isoWeekStart: null,
+    isoWeekEnd: null,
   };
+}
+
+/** @param {{ actDeb?: unknown; actFinExcl?: unknown; isoWeekStart?: unknown; isoWeekEnd?: unknown }} [p]
+ * @returns {{ actDeb: string; actFinExcl: string; isoWeekStart?: number; isoWeekEnd?: number } | null}
+ */
+function resolveActWindowFromParams(p) {
+  if (!p || typeof p.actDeb !== 'string' || typeof p.actFinExcl !== 'string') return null;
+  var deb = p.actDeb.trim();
+  var fin = p.actFinExcl.trim();
+  if (!deb || !fin) return null;
+  var o = { actDeb: deb, actFinExcl: fin };
+  var ws =
+    p.isoWeekStart != null && String(p.isoWeekStart).trim() !== ''
+      ? parseInt(String(p.isoWeekStart), 10)
+      : NaN;
+  var we =
+    p.isoWeekEnd != null && String(p.isoWeekEnd).trim() !== ''
+      ? parseInt(String(p.isoWeekEnd), 10)
+      : NaN;
+  if (Number.isFinite(ws)) o.isoWeekStart = ws;
+  if (Number.isFinite(we)) o.isoWeekEnd = we;
+  return /** @type {(typeof o) | null} */ (o);
 }
 
 function getRgbThumbUrl(rgbImage, roi) {
@@ -346,6 +463,9 @@ function getConfig() {
       };
     }),
     ignitionAsset: (process.env.USER_IGN_SURFACE_IMAGE_ID || '').trim() || null,
+    timelineMode: (process.env.MAP_TIMELINE_MODE || 'iso').trim().toLowerCase() === 'coverage' ? 'coverage' : 'iso',
+    timelineCoverageSourceDefault:
+      (process.env.MAP_TIMELINE_COVERAGE_SOURCE || 's2').trim().toLowerCase() === 'dw' ? 'dw' : 's2',
   };
 }
 
@@ -514,7 +634,7 @@ async function getAuxiliaryStack(year) {
 async function getDeltaTileStack(p) {
   const { roi } = siteContext();
   const y = parseInt(String(p.year), 10) || ANNEE_DEFAUT;
-  const resolved = computeStateForDeltaParams(roi, y, p.isoWeek);
+  const resolved = computeStateForDeltaParams(roi, y, p.isoWeek, resolveActWindowFromParams(p));
   const state = resolved.state;
   const schemas = createLegendSchemas();
   bindLegendImages(state, schemas);
@@ -535,6 +655,10 @@ async function getDeltaTileStack(p) {
     zoom: 13,
     isoWeek: resolved.isoWeek,
     weekLabel: resolved.weekLabel,
+    actDeb: resolved.actDeb,
+    actFinExcl: resolved.actFinExcl,
+    isoWeekStart: resolved.isoWeekStart,
+    isoWeekEnd: resolved.isoWeekEnd,
   };
 }
 
@@ -542,7 +666,7 @@ async function getDeltaTileStack(p) {
 async function getDeltaThumbUrl(p) {
   const { roi } = siteContext();
   const y = parseInt(String(p.year), 10) || ANNEE_DEFAUT;
-  const resolved = computeStateForDeltaParams(roi, y, p.isoWeek);
+  const resolved = computeStateForDeltaParams(roi, y, p.isoWeek, resolveActWindowFromParams(p));
   const state = resolved.state;
   const schemas = createLegendSchemas();
   bindLegendImages(state, schemas);
@@ -559,7 +683,176 @@ async function getDeltaThumbUrl(p) {
     thumbUrl,
     isoWeek: resolved.isoWeek,
     weekLabel: resolved.weekLabel,
+    actDeb: resolved.actDeb,
+    actFinExcl: resolved.actFinExcl,
+    isoWeekStart: resolved.isoWeekStart,
+    isoWeekEnd: resolved.isoWeekEnd,
   };
+}
+
+/** TTL résultats couverture EE (secondes). */
+function coverageCacheTtlSec() {
+  var t = Number.parseInt(process.env.MAP_TIMELINE_COVERAGE_CACHE_SEC || '21600', 10);
+  return Number.isFinite(t) ? Math.max(60, t) : 21600;
+}
+
+/** Cache mémoire des séries `{ isoWeek, imageCount… }`. */
+/** @type {Map<string, { exp: number, rows: unknown[] }>} */
+var timelineCoverageMemCache = new Map();
+
+/**
+ * Construit un segment fusionné avec extrémités alignées timeline ISO.
+ */
+function timelineSegmentMerged(year, isoStart, isoEnd) {
+  var awS = timelineWeeks.actWindowFromIsoWeek(year, isoStart);
+  var awE = timelineWeeks.actWindowFromIsoWeek(year, isoEnd);
+  var count = isoEnd - isoStart + 1;
+  var label =
+    isoStart === isoEnd
+      ? timelineWeeks.formatWeekLabel(year, isoStart)
+      : 'S' +
+        isoStart +
+        '–S' +
+        isoEnd +
+        ' · ' +
+        count +
+        ' sem. · ' +
+        formatInclusiveActWeekLabel(awS.actDeb, awE.actFinExcl);
+  return {
+    isoWeekStart: isoStart,
+    isoWeekEnd: isoEnd,
+    actDeb: awS.actDeb,
+    actFinExcl: awE.actFinExcl,
+    weekCount: count,
+    label: label,
+  };
+}
+
+/**
+ * Une entrée timeline par semaine ISO couverte (pas de fusion S12–Sn) pour grille semaine-par-semaine.
+ * @param {number} year
+ * @param {Array<{ isoWeek?: unknown; imageCount?: unknown }>} rows résultats `getInfo` FC
+ */
+function timelineSegmentsFromCountedWeeks(year, rows) {
+  /** @type {Array<{ isoWeek: number }>} */
+  var valid = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var iw = typeof r.isoWeek === 'number' ? r.isoWeek : parseInt(String(r.isoWeek), 10);
+    var ic = Number(r.imageCount);
+    if (!Number.isFinite(iw) || iw < 1 || iw > 53) continue;
+    if (!Number.isFinite(ic) || ic <= 0) continue;
+    valid.push(/** @type {{ isoWeek: number }} */ ({ isoWeek: iw }));
+  }
+  valid.sort(function (a, b) {
+    return a.isoWeek - b.isoWeek;
+  });
+  /** @type {Array<ReturnType<typeof timelineSegmentMerged>>} */
+  var segments = [];
+  for (var j = 0; j < valid.length; j++) {
+    segments.push(timelineSegmentMerged(year, valid[j].isoWeek, valid[j].isoWeek));
+  }
+  return segments;
+}
+
+/**
+ * Nb de scènes par semaine ISO (une agrégation EE).
+ * @param {string} coverageSource `'s2'|'dw'`
+ */
+function fetchWeekCoverageRows(roi, year, isoLo, isoHi, coverageSource) {
+  var src =
+    typeof coverageSource === 'string' && coverageSource.trim().toLowerCase() === 'dw'
+      ? 'dw'
+      : 's2';
+  var feats = [];
+  var y = parseInt(String(year), 10);
+  for (var w = isoLo; w <= isoHi; w++) {
+    var aw = timelineWeeks.actWindowFromIsoWeek(y, w);
+    var cnt =
+      src === 'dw'
+        ? dwSceneCountBetween(roi, aw.actDeb, aw.actFinExcl)
+        : s2SceneCountMasked(roi, aw.actDeb, aw.actFinExcl);
+    feats.push(
+      ee.Feature(null, {
+        isoWeek: w,
+        actDeb: aw.actDeb,
+        actFinExcl: aw.actFinExcl,
+        imageCount: cnt,
+      })
+    );
+  }
+  var fc = ee.FeatureCollection(feats);
+  return new Promise(function (resolve, reject) {
+    fc.getInfo(function (info, err) {
+      if (err) return reject(err);
+      if (!info || !info.features) reject(new Error('Réponse EE vide (timeline/coverage).'));
+      else {
+        var rows = info.features.map(function (ft) {
+          var pr = ft.properties || {};
+          return {
+            isoWeek: typeof pr.isoWeek === 'number' ? pr.isoWeek : parseInt(String(pr.isoWeek), 10),
+            actDeb: String(pr.actDeb || ''),
+            actFinExcl: String(pr.actFinExcl || ''),
+            imageCount:
+              typeof pr.imageCount === 'number' ? pr.imageCount : Number(pr.imageCount) || 0,
+          };
+        });
+        resolve(rows);
+      }
+    });
+  });
+}
+
+/** @returns {Promise<Object>} **/
+async function getTimelineCoverage(year, coverageSourceRaw, opts) {
+  opts = opts || {};
+  var { roi, lon, lat, bufferM } = siteContext();
+  var y = parseInt(String(year), 10) || ANNEE_DEFAUT;
+  var src =
+    typeof coverageSourceRaw === 'string' &&
+    coverageSourceRaw.trim().toLowerCase() === 'dw'
+      ? 'dw'
+      : 's2';
+  var lo = timelineWeeks.isoWeekBoundMin();
+  var hi = timelineWeeks.isoWeekBoundMax();
+  if (lo > hi) {
+    var tmp = lo;
+    lo = hi;
+    hi = tmp;
+  }
+  var cacheKey =
+    lon + '|' + lat + '|' + bufferM + '|' + y + '|' + lo + '|' + hi + '|' + src;
+  var nowMs = Date.now();
+  var hit = timelineCoverageMemCache.get(cacheKey);
+  if (
+    hit &&
+    typeof hit.exp === 'number' &&
+    hit.exp > nowMs &&
+    Array.isArray(hit.rows)
+  ) {
+    var rowsHit = /** @type {Array<{ isoWeek:number; imageCount:number}>} */ (
+      /** @type {unknown} **/ (hit.rows)
+    );
+    var outCached = {
+      year: y,
+      coverageSource: src,
+      segments: timelineSegmentsFromCountedWeeks(y, rowsHit),
+    };
+    if (opts.includeWeeksDetail) /** @type {any} **/ (outCached).weeksDetail = rowsHit;
+    return outCached;
+  }
+  var rowsNew = await fetchWeekCoverageRows(roi, y, lo, hi, src);
+  timelineCoverageMemCache.set(cacheKey, {
+    exp: nowMs + coverageCacheTtlSec() * 1000,
+    rows: rowsNew,
+  });
+  var fresh = {
+    year: y,
+    coverageSource: src,
+    segments: timelineSegmentsFromCountedWeeks(y, rowsNew),
+  };
+  if (opts.includeWeeksDetail) /** @type {any} **/ (fresh).weeksDetail = rowsNew;
+  return fresh;
 }
 
 /**
@@ -586,6 +879,7 @@ module.exports = {
   getDeltaTileStack,
   getDeltaThumbUrl,
   getTimelineWeeksMeta,
+  getTimelineCoverage,
   createLegendSchemas,
   ANNEE_DEFAUT,
 };

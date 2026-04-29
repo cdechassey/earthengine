@@ -96,6 +96,10 @@ body {
   color: inherit;
 }
 
+.timeline-item.is-merged-weeks {
+  min-width: 132px;
+}
+
 .timeline-carousel > .timeline-item {
   margin-top: 0;
 }
@@ -155,6 +159,28 @@ body {
   background: #010409;
   border-radius: 7px 7px 0 0;
   overflow: hidden;
+}
+
+.timeline-item .thumb-split {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  align-items: stretch;
+}
+
+.timeline-item .thumb-split-cell {
+  flex: 1 1 50%;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.timeline-item .thumb-split-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .timeline-item img {
@@ -245,12 +271,43 @@ aside#panel {
   background: #161b22;
 }
 
+fieldset.study-site {
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem 0.65rem;
+  margin: 0 0 0.85rem;
+}
+
+fieldset.study-site legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+  padding: 0 4px;
+}
+
+fieldset.study-site button[type='button'] {
+  margin-top: 0.5rem;
+  width: 100%;
+}
+
+.mapbox-marker-study svg {
+  display: none;
+}
+
+.map-marker-study-pin {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: linear-gradient(135deg, #f85149, #a40e26);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  cursor: crosshair;
+}
+
 h1 {
   font-size: 1.05rem;
   margin: 0 0 0.75rem;
 }
-
-.muted {
   color: #8b949e;
   margin: 0.35rem 0;
 }
