@@ -33,6 +33,8 @@ const auxTogglesEl = document.getElementById('auxToggles');
 const metaEl = document.getElementById('meta');
 const timelineTrackEl = document.getElementById('timelineTrack');
 const timelineHintEl = document.getElementById('timelineHint');
+const timelineScrollPrevEl = document.getElementById('timelineScrollPrev');
+const timelineScrollNextEl = document.getElementById('timelineScrollNext');
 
 let map = null;
 /** Référencée par rebuildTimeline / changement année après boot. */
@@ -43,6 +45,8 @@ let auxLayerIds = [];
 let debounceId = 0;
 /** Référence semaine sélectionnée : null = fenêtre « printemps » comme le script EE. */
 let selectedIsoWeek = null;
+/** Année calendaire du bouton semaine actif (ISO « pur ») — pour frise multi‑années. */
+let selectedTimelineYear = /** @type {number | null} */ (null);
 
 /** Sélection frise mode couverture EE (segment `actDeb`…`actFinExcl`). */
 let selectedActDeb = null;
@@ -53,25 +57,94 @@ let selectedCovIsoEnd = /** @type {number | null} */ (null);
 /** Frise construite depuis `/api/map/timeline/coverage` (fusion client peu utile). */
 let timelineUsesCoverage = false;
 
-/** Indices ISO présents dans la frise courante (tri croissant). */
-let timelineWeekIsoNumbers = [];
+/** Semaines présentes sur la frise, tri chronologique (année + ISO). */
+let timelineWeekChrono = /** @type {{ year: number; iso: number }[]} */ ([]);
 
-/** Métadonnées par semaine ISO (pour libellés de tuiles fusionnées). */
-let timelineWeeksByIso =
-  /** @type {Map<number, { actDeb: string; actFinExcl: string }>} */
+/** Métadonnées par `${year}|${isoWeek}` (libellés Δ / couverture). */
+let timelineWeekWindows =
+  /** @type {Map<string, { actDeb: string; actFinExcl: string }>} */
   new Map();
+
+/** Années déjà présentes dans le carrousel (append / prepend successifs). */
+let timelineLoadedYears = /** @type {Set<number>} */ (new Set());
+
+let timelineInjectInFlight = false;
+
 
 /** Debounce fusion des tuiles consécutives à miniature identique. */
 let timelineMergeTid = 0;
 
-/** Valeurs suivies pour régénérer les miniatures lors d’un changement de couche / stretch. */
-const thumbCtx = () => ({
-  year: yearEl.value,
-  layerId: deltaLayerEl.value,
-  vmin: vminEl.value,
-  vmax: vmaxEl.value,
-  dwMin: dwMinEl.value,
-});
+/** @param {number} y @param {number} iso */
+function weekWinKey(y, iso) {
+  return `${y}|${iso}`;
+}
+
+/** @param {{ year: number; iso: number }} a @param {{ year: number; iso: number }} b */
+function chronCompare(a, b) {
+  if (a.year !== b.year) return a.year - b.year;
+  return a.iso - b.iso;
+}
+
+function pushWeekChrono(y, iso) {
+  if (!Number.isFinite(y) || !Number.isFinite(iso)) return;
+  for (let i = 0; i < timelineWeekChrono.length; i++) {
+    const c = timelineWeekChrono[i];
+    if (c.year === y && c.iso === iso) return;
+  }
+  timelineWeekChrono.push({ year: y, iso });
+  timelineWeekChrono.sort(chronCompare);
+}
+
+function clearWeekChronoReplacing() {
+  timelineWeekChrono = [];
+}
+
+function ctxForYearString(yStr) {
+  return {
+    year: String(yStr),
+    layerId: deltaLayerEl.value,
+    vmin: vminEl.value,
+    vmax: vmaxEl.value,
+    dwMin: dwMinEl.value,
+  };
+}
+
+/** Contexte EE pour une vignette ou le sélecteur d’année (pas de bouton tuile). */
+function thumbCtx() {
+  return {
+    year: yearEl.value,
+    layerId: deltaLayerEl.value,
+    vmin: vminEl.value,
+    vmax: vmaxEl.value,
+    dwMin: dwMinEl.value,
+  };
+}
+
+/** @param {HTMLElement | null | undefined} itemEl */
+function thumbCtxFromEl(itemEl) {
+  let y =
+    itemEl instanceof HTMLElement &&
+    itemEl.dataset.year != null &&
+    String(itemEl.dataset.year).trim() !== ''
+      ? String(itemEl.dataset.year).trim()
+      : yearEl.value;
+  return {
+    year: y,
+    layerId: deltaLayerEl.value,
+    vmin: vminEl.value,
+    vmax: vmaxEl.value,
+    dwMin: dwMinEl.value,
+  };
+}
+
+function deltaRefreshYear() {
+  if (timelineUsesCoverage && selectedActDeb && String(selectedActDeb).trim() !== '') {
+    const yr = parseInt(String(selectedActDeb).slice(0, 4), 10);
+    if (Number.isFinite(yr)) return String(yr);
+  }
+  if (selectedTimelineYear != null) return String(selectedTimelineYear);
+  return yearEl.value;
+}
 
 /** @param {Record<string, unknown>} [cfg] */
 function timelineWantsCoverage(cfg) {
@@ -115,14 +188,14 @@ function deltaOptsFromSelection() {
 const thumbFetchCache = new Map();
 
 /** @param {string} iso
- * @param {ReturnType<thumbCtx>} ctx */
+ * @param {{ year: string; layerId: string; vmin: string; vmax: string; dwMin: string }} ctx */
 function thumbCacheKey(iso, ctx) {
   return `${ctx.year}|${iso}|${ctx.layerId}|${ctx.vmin}|${ctx.vmax}|${ctx.dwMin}`;
 }
 
 /** @param {string} actD YYYY-MM-DD
  * @param {string} actF exclusive YYYY-MM-DD
- * @param {ReturnType<thumbCtx>} ctx */
+ * @param {{ year: string; layerId: string; vmin: string; vmax: string; dwMin: string }} ctx */
 function covThumbCacheKey(actD, actF, ctx) {
   return (
     'cov|' +
@@ -166,11 +239,24 @@ function timelineItemThumbCk(itemEl, ctx) {
   );
 }
 
-/** Vignette « ok » ou, à défaut, cellules borne (gap). */
-function thumbUrlFromTimelineWeekDom(isoStr) {
-  const el = timelineTrackEl.querySelector(
-    '.timeline-item[data-mode="week"][data-iso-week="' + isoStr + '"]'
-  );
+/** Vignette « ok » ou, à défaut, cellules borne (gap). `yearStr` désambiguïse plusieurs années. */
+function thumbUrlFromTimelineWeekDom(isoStr, yearStr) {
+  const ys = yearStr != null ? String(yearStr).trim() : '';
+  const is = String(isoStr);
+  let el =
+    ys !== ''
+      ? timelineTrackEl.querySelector(
+          '.timeline-item[data-mode="week"][data-year="' +
+            ys +
+            '"][data-iso-week="' +
+            is +
+            '"]'
+        )
+      : null;
+  if (!el)
+    el = timelineTrackEl.querySelector(
+      '.timeline-item[data-mode="week"][data-iso-week="' + is + '"]'
+    );
   if (!(el instanceof HTMLElement)) return null;
   if (el.dataset.thumbState === 'ok') {
     const img = el.querySelector('.thumb-wrap > img:first-of-type');
@@ -207,7 +293,7 @@ async function fetchThumbUrlForWeekRaw(isoStr, ctx) {
     const c = thumbFetchCache.get(k);
     return typeof c === 'string' && c !== '' ? c : null;
   }
-  const fromDom = thumbUrlFromTimelineWeekDom(isoStr);
+  const fromDom = thumbUrlFromTimelineWeekDom(isoStr, ctx.year);
   if (fromDom) {
     thumbFetchCache.set(k, fromDom);
     return fromDom;
@@ -236,18 +322,21 @@ async function fetchThumbUrlForWeekRaw(isoStr, ctx) {
 
 /**
  * Fenêtre EE / cache alignés sur mode couverture (cov|…) sinon ISO brut.
+ * @param {number} yearNum
+ * @param {number} isoWeek
+ * @param {{ year: string; layerId: string; vmin: string; vmax: string; dwMin: string }} ctx
  * @returns {Promise<string|null>}
  */
-async function thumbUrlForTimelineIsoWeek(isoWeek, ctx) {
+async function thumbUrlForTimelineWeek(yearNum, isoWeek, ctx) {
   if (timelineUsesCoverage) {
-    const win = timelineWeeksByIso.get(isoWeek);
+    const win = timelineWeekWindows.get(weekWinKey(yearNum, isoWeek));
     if (win && win.actDeb && win.actFinExcl) {
       const k = covThumbCacheKey(win.actDeb, win.actFinExcl, ctx);
       if (thumbFetchCache.has(k)) {
         const c = thumbFetchCache.get(k);
         return typeof c === 'string' && c ? c : null;
       }
-      const fromDom = thumbUrlFromTimelineWeekDom(String(isoWeek));
+      const fromDom = thumbUrlFromTimelineWeekDom(String(isoWeek), String(yearNum));
       if (fromDom) {
         thumbFetchCache.set(k, fromDom);
         return fromDom;
@@ -281,64 +370,92 @@ async function thumbUrlForTimelineIsoWeek(isoWeek, ctx) {
 }
 
 /**
- * Dernière semaine disponible avant `failedIso`, puis première après (bornes natives EE).
+ * Couple {year, iso} voisins chronologiques pour vignettes manquantes (borne inf. / sup.).
+ * @param {number} failedYear
+ * @param {number} failedIso
  */
-async function findNeighborThumbUrls(ctx, failedIso) {
-  const nums = timelineWeekIsoNumbers.length
-    ? timelineWeekIsoNumbers
-    : [...timelineTrackEl.querySelectorAll('.timeline-item[data-iso-week]')]
-        .map((n) =>
-          parseInt((/** @type {HTMLElement} */ (n)).dataset.isoWeek || '0', 10)
-        )
-        .filter((x) => Number.isFinite(x))
-        .sort((a, b) => a - b);
+async function findNeighborThumbUrls(failedYear, failedIso) {
+  const chrono =
+    timelineWeekChrono.length > 0
+      ? timelineWeekChrono
+      : buildWeekChronoFromDom();
+  const failed = { year: failedYear, iso: failedIso };
 
-  let lowerWeek = /** @type {number | null} */ (null);
-  let upperWeek = /** @type {number | null} */ (null);
-  let lowerUrl = /** @type {string | null} */ (null);
-  let upperUrl = /** @type {string | null} */ (null);
+  /** @type {{ year: number; iso: number; url: string } | null} */
+  let lower = null;
+  /** @type {{ year: number; iso: number; url: string } | null} */
+  let upper = null;
 
-  for (let i = nums.length - 1; i >= 0; i--) {
-    const w = nums[i];
-    if (w >= failedIso) continue;
-    const u = await thumbUrlForTimelineIsoWeek(w, ctx);
+  for (let i = chrono.length - 1; i >= 0; i--) {
+    const c = chrono[i];
+    if (chronoCompare(c, failed) >= 0) continue;
+    const ctx = ctxForYearString(c.year);
+    const u = await thumbUrlForTimelineWeek(c.year, c.iso, ctx);
     if (u) {
-      lowerWeek = w;
-      lowerUrl = u;
+      lower = { year: c.year, iso: c.iso, url: u };
       break;
     }
   }
-  for (let i = 0; i < nums.length; i++) {
-    const w = nums[i];
-    if (w <= failedIso) continue;
-    const u = await thumbUrlForTimelineIsoWeek(w, ctx);
+  for (let i = 0; i < chrono.length; i++) {
+    const c = chrono[i];
+    if (chronoCompare(c, failed) <= 0) continue;
+    const ctx = ctxForYearString(c.year);
+    const u = await thumbUrlForTimelineWeek(c.year, c.iso, ctx);
     if (u) {
-      upperWeek = w;
-      upperUrl = u;
+      upper = { year: c.year, iso: c.iso, url: u };
       break;
     }
   }
 
-  return {
-    lowerWeek,
-    upperWeek,
-    lowerUrl: lowerUrl || null,
-    upperUrl: upperUrl || null,
-  };
+  return { lower, upper };
+}
+
+function buildWeekChronoFromDom() {
+  /** @type {{ year: number; iso: number }[]} */
+  const acc = [];
+  timelineTrackEl.querySelectorAll('.timeline-item[data-mode="week"]').forEach((n) => {
+    if (!(n instanceof HTMLElement)) return;
+    const yi = parseInt(String(n.dataset.year || '').trim(), 10);
+    const wi = parseInt(String(n.dataset.isoWeek || '').trim(), 10);
+    if (!Number.isFinite(yi) || !Number.isFinite(wi)) return;
+    pushWeekChronoInto(acc, yi, wi);
+  });
+  acc.sort(chronCompare);
+  return acc;
+}
+
+/** @param {{ year: number; iso: number }[]} acc */
+function pushWeekChronoInto(acc, y, iso) {
+  for (let i = 0; i < acc.length; i++) {
+    const c = acc[i];
+    if (c.year === y && c.iso === iso) return;
+  }
+  acc.push({ year: y, iso });
 }
 
 /**
- * Déclenche le chargement des miniatures natives à partir de la borne supérieure (exploration suivante).
- * @param {number} upperWeek
+ * Déclenche le chargement des miniatures natives après la borne chronologique supérieure.
+ * @param {number} upperYear
+ * @param {number} upperIso
  */
-function queueForwardLoadsFromUpper(upperWeek) {
-  const nums = timelineWeekIsoNumbers;
-  if (!nums.length) return;
-  const mx = nums[nums.length - 1];
-  const upto = Math.min(upperWeek + 6, mx);
+function queueForwardLoadsFromUpper(upperYear, upperIso) {
+  const chrono =
+    timelineWeekChrono.length > 0
+      ? timelineWeekChrono
+      : buildWeekChronoFromDom();
+  const idx = chrono.findIndex((c) => c.year === upperYear && c.iso === upperIso);
+  if (idx < 0) return;
+  const upto = Math.min(idx + 6, chrono.length - 1);
   window.setTimeout(() => {
-    for (let w = upperWeek + 1; w <= upto; w++) {
-      const el = timelineTrackEl.querySelector('[data-mode="week"][data-iso-week="' + String(w) + '"]');
+    for (let j = idx + 1; j <= upto; j++) {
+      const c = chrono[j];
+      const sel =
+        '[data-mode="week"][data-year="' +
+        c.year +
+        '"][data-iso-week="' +
+        c.iso +
+        '"]';
+      const el = timelineTrackEl.querySelector(sel);
       if (el instanceof HTMLElement) void loadThumbInto(el);
     }
   }, 80);
@@ -410,36 +527,61 @@ function applyTimelineGapSplit(
 }
 
 /**
- * Propage la même vignette interpolée aux autres semaines de l’intervalle ouvert (`lower`,`upper`).
- * @param {number|null} lw
- * @param {number|null} uw */
-function propagateGapNeighbors(failedIso, lw, uw, lowerUrl, upperUrl) {
-  if (lw == null || uw == null || lw >= uw || !lowerUrl || !upperUrl) return;
-  const ctx = thumbCtx();
-  const between = timelineWeekIsoNumbers.filter((w) => w > lw && w < uw && w !== failedIso);
+ * Propage la même vignette interpolée aux semaines chronologiquement entre les deux bornes.
+ * @param {number} failedYear @param {number} failedIso
+ * @param {{ year: number; iso: number; url: string } | null} lowerN
+ * @param {{ year: number; iso: number; url: string } | null} upperN */
+function propagateGapNeighbors(failedYear, failedIso, lowerN, upperN) {
+  if (!lowerN || !upperN || !lowerN.url || !upperN.url) return;
+  const lo = { year: lowerN.year, iso: lowerN.iso };
+  const hi = { year: upperN.year, iso: upperN.iso };
+  if (chronoCompare(lo, hi) >= 0) return;
+  const between = timelineWeekChrono.filter((c) => {
+    return (
+      chronoCompare(lo, c) < 0 &&
+      chronoCompare(c, hi) < 0 &&
+      !(c.year === failedYear && c.iso === failedIso)
+    );
+  });
   for (let i = 0; i < between.length; i++) {
-    const w = between[i];
-    const btn = timelineTrackEl.querySelector('[data-mode="week"][data-iso-week="' + String(w) + '"]');
+    const bw = between[i];
+    const btn = timelineTrackEl.querySelector(
+      '[data-mode="week"][data-year="' +
+        bw.year +
+        '"][data-iso-week="' +
+        bw.iso +
+        '"]'
+    );
     if (!(btn instanceof HTMLElement)) continue;
     if (btn.dataset.thumbState === 'ok') continue;
     const wrap = btn.querySelector('.thumb-wrap');
     if (!(wrap instanceof HTMLElement)) continue;
-    const ck = timelineItemThumbCk(btn, ctx);
-    applyTimelineGapSplit(btn, wrap, ck, w, lw, lowerUrl, uw, upperUrl);
+    const ck = timelineItemThumbCk(btn, thumbCtxFromEl(btn));
+    applyTimelineGapSplit(
+      btn,
+      wrap,
+      ck,
+      bw.iso,
+      lowerN.iso,
+      lowerN.url,
+      upperN.iso,
+      upperN.url
+    );
   }
   scheduleTimelineMerge();
 }
 
 async function maybeFillGapAroundFailedThumb(itemEl, wrap, ck, failedIso, ctx, errCause) {
-  const n = await findNeighborThumbUrls(ctx, failedIso);
-  const lw = n.lowerWeek;
-  const uw = n.upperWeek;
-  const lu = n.lowerUrl;
-  const uu = n.upperUrl;
+  const fy =
+    parseInt(String(itemEl.dataset.year || '').trim(), 10) ||
+    parseInt(yearEl.value, 10);
+  const n = await findNeighborThumbUrls(fy, failedIso);
+  const lwP = n.lower;
+  const uwP = n.upper;
 
-  const hasMid = lw != null && uw != null && lu && uu;
-  const hasLowOnly = lw != null && lu && uw == null;
-  const hasUpOnly = uw != null && uu && lw == null;
+  const hasMid = lwP && uwP && lwP.url && uwP.url;
+  const hasLowOnly = lwP && lwP.url && !uwP;
+  const hasUpOnly = uwP && uwP.url && !lwP;
 
   if (!hasMid && !hasLowOnly && !hasUpOnly) {
     console.warn(errCause === 'direct' ? 'Miniature Δ' : 'Miniature Δ image', failedIso);
@@ -448,14 +590,26 @@ async function maybeFillGapAroundFailedThumb(itemEl, wrap, ck, failedIso, ctx, e
     return false;
   }
 
-  if (hasMid) applyTimelineGapSplit(itemEl, wrap, ck, failedIso, lw, lu, uw, uu);
-  else if (hasLowOnly) applyTimelineGapSplit(itemEl, wrap, ck, failedIso, lw, lu, null, '');
-  else applyTimelineGapSplit(itemEl, wrap, ck, failedIso, null, '', uw, /** @type {string} */ (uu));
+  if (hasMid)
+    applyTimelineGapSplit(
+      itemEl,
+      wrap,
+      ck,
+      failedIso,
+      lwP.iso,
+      lwP.url,
+      uwP.iso,
+      uwP.url
+    );
+  else if (hasLowOnly)
+    applyTimelineGapSplit(itemEl, wrap, ck, failedIso, lwP.iso, lwP.url, null, '');
+  else if (hasUpOnly)
+    applyTimelineGapSplit(itemEl, wrap, ck, failedIso, null, '', uwP.iso, uwP.url);
 
-  propagateGapNeighbors(failedIso, lw, uw, lu, uu);
+  propagateGapNeighbors(fy, failedIso, lwP, uwP);
 
-  if (uw != null) queueForwardLoadsFromUpper(uw);
-  else if (lw != null) queueForwardLoadsFromUpper(lw);
+  if (uwP != null) queueForwardLoadsFromUpper(uwP.year, uwP.iso);
+  else if (lwP != null) queueForwardLoadsFromUpper(lwP.year, lwP.iso);
   scheduleTimelineMerge();
   return true;
 }
@@ -482,7 +636,7 @@ function weekTileSpanEnd(el) {
 function thumbMergeIdentity(el) {
   const st = el.dataset.thumbState;
   if (!st || st === '') return '';
-  const ctx = thumbCtx();
+  const ctx = thumbCtxFromEl(el);
   const ctxSig =
     ctx.year +
     '|' +
@@ -508,10 +662,10 @@ function thumbMergeIdentity(el) {
   return '';
 }
 
-/** Dates extrêmes (UTC) pour une plage de semaines ISO consécutives. */
-function formatMergedExtremesDateRange(isoStart, isoEnd) {
-  const a = timelineWeeksByIso.get(isoStart);
-  const b = timelineWeeksByIso.get(isoEnd);
+/** Dates extrêmes (UTC) pour une plage de semaines ISO consécutives (même année). */
+function formatMergedExtremesDateRange(yearNum, isoStart, isoEnd) {
+  const a = timelineWeekWindows.get(weekWinKey(yearNum, isoStart));
+  const b = timelineWeekWindows.get(weekWinKey(yearNum, isoEnd));
   if (!a || !b) return '';
   try {
     const fmt = new Intl.DateTimeFormat('fr-FR', {
@@ -561,6 +715,8 @@ function consolidateTimelineMergedWeeks() {
     while (j < items.length) {
       const nx = items[j];
       if (thumbMergeIdentity(nx) !== id0) break;
+      if (String(first.dataset.year || '') !== String(nx.dataset.year || ''))
+        break;
       if (weekTileSpanStart(nx) !== endPrev + 1) break;
       chain.push(nx);
       endPrev = weekTileSpanEnd(nx);
@@ -569,6 +725,10 @@ function consolidateTimelineMergedWeeks() {
     if (chain.length >= 2) {
       const startIso = weekTileSpanStart(chain[0]);
       const lastIso = weekTileSpanEnd(chain[chain.length - 1]);
+      const yr = parseInt(
+        String(chain[0].dataset.year || yearEl.value).trim(),
+        10
+      );
       const nWeeks = lastIso - startIso + 1;
       for (let k = 1; k < chain.length; k++) chain[k].remove();
       const head = chain[0];
@@ -577,7 +737,7 @@ function consolidateTimelineMergedWeeks() {
       head.classList.add('is-merged-weeks');
       const lw = head.querySelector('.lbl-week');
       const ld = head.querySelector('.lbl-dates');
-      const ext = formatMergedExtremesDateRange(startIso, lastIso);
+      const ext = formatMergedExtremesDateRange(yr, startIso, lastIso);
       if (lw) lw.textContent = 'S' + startIso + '–S' + lastIso + ' · ' + nWeeks + ' sem.';
       if (ld) ld.textContent = ext;
       syncTimelineActiveStates();
@@ -617,7 +777,11 @@ async function reloadStudySiteMaps() {
       studySiteMarker.setLngLat([parseFloat(qs.eeLon), parseFloat(qs.eeLat)]);
     }
     await rebuildTimeline(mapAppCfg);
-    await refreshDelta(yearEl.value, deltaLayerEl.value, deltaOptsFromSelection());
+    await refreshDelta(
+      deltaRefreshYear(),
+      deltaLayerEl.value,
+      deltaOptsFromSelection()
+    );
   } catch (err) {
     console.error(err);
     metaEl.textContent = String(err && err.message ? err.message : err);
@@ -805,7 +969,7 @@ function scheduleDelta() {
   debounceId = window.setTimeout(async () => {
     try {
       await refreshDelta(
-        yearEl.value,
+        deltaRefreshYear(),
         deltaLayerEl.value,
         deltaOptsFromSelection()
       );
@@ -844,7 +1008,12 @@ function syncTimelineActiveStates() {
       const lo = parseInt(w, 10);
       let hi = el.dataset.isoWeekLast ? parseInt(el.dataset.isoWeekLast, 10) : lo;
       if (!Number.isFinite(hi)) hi = lo;
+      const tyEff =
+        parseInt(String(el.dataset.year || '').trim(), 10) ||
+        parseInt(yearEl.value, 10);
       on =
+        selectedTimelineYear != null &&
+        selectedTimelineYear === tyEff &&
         selectedIsoWeek != null &&
         selectedIsoWeek >= lo &&
         selectedIsoWeek <= hi;
@@ -867,8 +1036,11 @@ function applyTimelineWeekNoSatellite(itemEl, wrap, ck) {
   wrap.innerHTML = TIMELINE_NOSAT_INNER_HTML;
 }
 
-function attachThumbLoader() {
-  const io = new IntersectionObserver(
+let timelineThumbIo = /** @type {IntersectionObserver | null} */ (null);
+
+function ensureTimelineThumbIo() {
+  if (timelineThumbIo) return timelineThumbIo;
+  timelineThumbIo = new IntersectionObserver(
     (entries) => {
       for (let i = 0; i < entries.length; i++) {
         const en = entries[i];
@@ -882,7 +1054,20 @@ function attachThumbLoader() {
     },
     { root: timelineTrackEl, rootMargin: '80px', threshold: 0.02 }
   );
-  timelineTrackEl.querySelectorAll('[data-requires-thumb="1"]').forEach((n) => io.observe(n));
+  return timelineThumbIo;
+}
+
+/** @param {ArrayLike<Element> | NodeListOf<Element> | HTMLElement[]} nodes */
+function observeTimelineThumbs(nodes) {
+  const io = ensureTimelineThumbIo();
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n instanceof HTMLElement && n.dataset.requiresThumb === '1') io.observe(n);
+  }
+}
+
+function attachThumbLoader() {
+  observeTimelineThumbs(timelineTrackEl.querySelectorAll('[data-requires-thumb="1"]'));
 }
 
 function clearTimelineThumbCache() {
@@ -900,6 +1085,7 @@ function clearTimelineThumbCache() {
     delete n.dataset.timelineSource;
     delete n.dataset.isoWeekStart;
     delete n.dataset.isoWeekEnd;
+    delete n.dataset.year;
     n.classList.remove('is-merged-weeks');
   });
 }
@@ -914,7 +1100,7 @@ async function loadThumbInto(itemEl) {
     itemEl.dataset.timelineSource === 'coverage' && actD && actF;
   const iso = itemEl.dataset.isoWeek;
   if (!isCov && !iso) return;
-  const ctx = thumbCtx();
+  const ctx = thumbCtxFromEl(itemEl);
   const ck = timelineItemThumbCk(itemEl, ctx);
   if (
     itemEl.dataset.thumbCk === ck &&
@@ -934,7 +1120,10 @@ async function loadThumbInto(itemEl) {
     0;
   if (itemEl.dataset.isoWeekLast || itemEl.classList.contains('is-merged-weeks')) {
     const w0 = weekTileSpanStart(itemEl);
-    const wm = timelineWeeksByIso.get(w0);
+    const yTile =
+      parseInt(String(itemEl.dataset.year || '').trim(), 10) ||
+      parseInt(yearEl.value, 10);
+    const wm = timelineWeekWindows.get(weekWinKey(yTile, w0));
     const lwEl = itemEl.querySelector('.lbl-week');
     const ldEl = itemEl.querySelector('.lbl-dates');
     if (lwEl) lwEl.textContent = 'S' + w0;
@@ -1058,8 +1247,11 @@ function setTimelineHint(cfgMini) {
 async function rebuildTimeline(cfg) {
   if (!timelineTrackEl) return;
   timelineTrackEl.textContent = '';
-  timelineWeekIsoNumbers = [];
-  timelineWeeksByIso.clear();
+  clearWeekChronoReplacing();
+  timelineWeekWindows.clear();
+  timelineLoadedYears.clear();
+  const yrCtl = parseInt(yearEl.value, 10);
+  if (Number.isFinite(yrCtl)) timelineLoadedYears.add(yrCtl);
   thumbFetchCache.clear();
   timelineUsesCoverage = false;
   selectedActDeb = null;
@@ -1084,10 +1276,13 @@ async function rebuildTimeline(cfg) {
         typeof wRow.actFinExcl === 'string' &&
         Number.isFinite(iwk)
       )
-        timelineWeeksByIso.set(iwk, {
-          actDeb: wRow.actDeb,
-          actFinExcl: wRow.actFinExcl,
-        });
+        timelineWeekWindows.set(
+          weekWinKey(yr, iwk),
+          {
+            actDeb: wRow.actDeb,
+            actFinExcl: wRow.actFinExcl,
+          }
+        );
     }
 
     /** @type {{ printempsDeb?: string; printempsFinExcl?: string }} */
@@ -1107,6 +1302,7 @@ async function rebuildTimeline(cfg) {
         ? ' is-active'
         : '');
     bt.classList.add('is-default');
+    bt.id = 'timelineSeasonBtn';
     bt.dataset.mode = 'season';
     bt.dataset.requiresThumb = '0';
     bt.innerHTML =
@@ -1123,6 +1319,7 @@ async function rebuildTimeline(cfg) {
       selectedActFinExcl = null;
       selectedCovIsoStart = null;
       selectedCovIsoEnd = null;
+      selectedTimelineYear = null;
       syncTimelineActiveStates();
       try {
         await refreshDelta(yearEl.value, deltaLayerEl.value, { isoWeek: null });
@@ -1131,9 +1328,6 @@ async function rebuildTimeline(cfg) {
       }
     });
     timelineTrackEl.appendChild(bt);
-
-    /** @type {number[]} */
-    const nums = [];
 
     let cov = /** @type {null | { segments?: unknown[] }} */ (null);
     if (timelineWantsCoverage(cfg)) {
@@ -1189,7 +1383,7 @@ async function rebuildTimeline(cfg) {
         const sg = segs[sj];
         const w0 = sg.isoWeekStart;
         const w1 = sg.isoWeekEnd;
-        for (let wk = w0; wk <= w1; wk++) nums.push(wk);
+        for (let wk = w0; wk <= w1; wk++) pushWeekChrono(yr, wk);
 
         const b = document.createElement('button');
         b.type = 'button';
@@ -1206,6 +1400,7 @@ async function rebuildTimeline(cfg) {
         b.dataset.mode = 'week';
         b.dataset.timelineSource = 'coverage';
         b.dataset.requiresThumb = '1';
+        b.dataset.year = String(yr);
         b.dataset.isoWeek = String(w0);
         b.dataset.isoWeekStart = String(w0);
         b.dataset.isoWeekEnd = String(w1);
@@ -1225,9 +1420,11 @@ async function rebuildTimeline(cfg) {
           selectedCovIsoEnd = w1;
           selectedActDeb = sg.actDeb;
           selectedActFinExcl = sg.actFinExcl;
+          selectedTimelineYear =
+            parseInt(String(sg.actDeb).slice(0, 4), 10) || yr;
           syncTimelineActiveStates();
           try {
-            await refreshDelta(yearEl.value, deltaLayerEl.value, {
+            await refreshDelta(deltaRefreshYear(), deltaLayerEl.value, {
               actDeb: sg.actDeb,
               actFinExcl: sg.actFinExcl,
               isoWeekStart: w0,
@@ -1249,11 +1446,21 @@ async function rebuildTimeline(cfg) {
           typeof w.isoWeek === 'number'
             ? w.isoWeek
             : parseInt(String(w.isoWeek), 10);
+        if (!Number.isFinite(iw)) continue;
+
+        pushWeekChrono(yr, iw);
 
         const b = document.createElement('button');
         b.type = 'button';
+        b.dataset.year = String(yr);
         b.className =
-          'timeline-item' + (selectedIsoWeek === iw ? ' is-active' : '');
+          'timeline-item' +
+          (((selectedTimelineYear != null
+            ? selectedTimelineYear === yr
+            : yr === parseInt(yearEl.value, 10)) &&
+          selectedIsoWeek === iw)
+            ? ' is-active'
+            : '');
         b.dataset.mode = 'week';
         b.dataset.isoWeek = String(iw);
         b.dataset.requiresThumb = '1';
@@ -1275,32 +1482,359 @@ async function rebuildTimeline(cfg) {
           selectedCovIsoStart = null;
           selectedCovIsoEnd = null;
           selectedIsoWeek = iw;
+          selectedTimelineYear = yr;
           syncTimelineActiveStates();
           try {
-            await refreshDelta(yearEl.value, deltaLayerEl.value, { isoWeek: iw });
+            await refreshDelta(String(yr), deltaLayerEl.value, { isoWeek: iw });
           } catch (e) {
             metaEl.textContent = String(e && e.message ? e.message : e);
           }
         });
         timelineTrackEl.appendChild(b);
       }
-      for (let j = 0; j < weeks.length; j++) {
-        const wk = weeks[j];
-        const iwk =
-          typeof wk.isoWeek === 'number'
-            ? wk.isoWeek
-            : parseInt(String(wk.isoWeek), 10);
-        if (Number.isFinite(iwk)) nums.push(iwk);
-      }
     }
 
-    timelineWeekIsoNumbers = [...new Set(nums)].sort((a, b) => a - b);
     attachThumbLoader();
   } catch (e) {
     console.error(e);
     timelineTrackEl.innerHTML =
       '<p class="muted small" style="padding:8px">Frise semaines indisponible.</p>';
   }
+}
+
+/** @param {Record<string, unknown>} cfg */
+function getCfgYearRange(cfg) {
+  const raw = cfg && cfg.years;
+  const ys = Array.isArray(raw)
+    ? /** @type {unknown[]} */ (raw)
+        .map((y) => parseInt(String(y), 10))
+        .filter((n) => Number.isFinite(n))
+    : [];
+  if (!ys.length) return { min: -Infinity, max: Infinity };
+  return { min: Math.min(...ys), max: Math.max(...ys) };
+}
+
+const TIMELINE_SCROLL_STEP = 260;
+const TIMELINE_EDGE_PX = 56;
+
+let timelineCarouselWired = false;
+
+/** @param {HTMLElement[]} buttons @param {'prepend'|'append'} place */
+function insertWeekButtonsInOrder(buttons, place) {
+  if (!timelineTrackEl || !buttons.length) return;
+  if (place === 'prepend') {
+    const firstW = timelineTrackEl.querySelector(
+      '.timeline-item[data-mode="week"]'
+    );
+    const fr = document.createDocumentFragment();
+    for (let i = 0; i < buttons.length; i++) fr.appendChild(buttons[i]);
+    if (firstW) timelineTrackEl.insertBefore(fr, firstW);
+    else timelineTrackEl.appendChild(fr);
+  } else {
+    for (let i = 0; i < buttons.length; i++)
+      timelineTrackEl.appendChild(buttons[i]);
+  }
+}
+
+/**
+ * @param {'prev'|'next'} dir
+ * @returns {Promise<void>}
+ */
+async function injectAdjacentYearAtEdge(dir) {
+  const cfg = mapAppCfg;
+  if (timelineInjectInFlight || !cfg) return;
+  const loaded = [...timelineLoadedYears].filter((y) => Number.isFinite(y));
+  if (!loaded.length) return;
+  loaded.sort((a, b) => a - b);
+  const { min: yrMin, max: yrMax } = getCfgYearRange(cfg);
+  const cand =
+    dir === 'prev' ? loaded[0] - 1 : loaded[loaded.length - 1] + 1;
+  if (cand < yrMin || cand > yrMax) return;
+  await injectTimelineYear(cand, dir === 'prev' ? 'prepend' : 'append');
+}
+
+/**
+ * @param {number} dir -1 ou +1
+ * @returns {Promise<void>}
+ */
+async function carouselStepOrExtend(dir) {
+  const el = timelineTrackEl;
+  if (!el) return;
+  const atLeft = el.scrollLeft <= 10;
+  const atRight = el.scrollLeft + el.clientWidth >= el.scrollWidth - 10;
+  if (dir < 0 && atLeft) {
+    await injectAdjacentYearAtEdge('prev');
+    return;
+  }
+  if (dir > 0 && atRight) {
+    await injectAdjacentYearAtEdge('next');
+    return;
+  }
+  el.scrollBy({ left: dir * TIMELINE_SCROLL_STEP, behavior: 'smooth' });
+}
+
+/**
+ * @param {number} targetYear
+ * @param {'prepend'|'append'} place
+ * @returns {Promise<void>}
+ */
+async function injectTimelineYear(targetYear, place) {
+  const cfg = mapAppCfg;
+  if (
+    !cfg ||
+    timelineInjectInFlight ||
+    !(place === 'prepend' || place === 'append')
+  )
+    return;
+  if (timelineLoadedYears.has(targetYear)) return;
+  const { min: yMin, max: yMax } = getCfgYearRange(cfg);
+  if (targetYear < yMin || targetYear > yMax) return;
+
+  timelineInjectInFlight = true;
+  const prevW = timelineTrackEl ? timelineTrackEl.scrollWidth : 0;
+  const prevSl = timelineTrackEl ? timelineTrackEl.scrollLeft : 0;
+  /** @type {HTMLElement[]} */
+  const newBtns = [];
+
+  try {
+    const meta = await fetchApi('/api/map/timeline/weeks', {
+      year: String(targetYear),
+    });
+    const weeksFlat = Array.isArray(meta.weeks) ? meta.weeks : [];
+    for (let wx = 0; wx < weeksFlat.length; wx++) {
+      const wRow = weeksFlat[wx];
+      const iwk =
+        typeof wRow.isoWeek === 'number'
+          ? wRow.isoWeek
+          : parseInt(String(wRow.isoWeek), 10);
+      if (
+        typeof wRow.actDeb === 'string' &&
+        typeof wRow.actFinExcl === 'string' &&
+        Number.isFinite(iwk)
+      ) {
+        timelineWeekWindows.set(
+          weekWinKey(targetYear, iwk),
+          {
+            actDeb: wRow.actDeb,
+            actFinExcl: wRow.actFinExcl,
+          }
+        );
+      }
+    }
+
+    let cov = null;
+    if (timelineWantsCoverage(cfg)) {
+      const covSrc = cfg.timelineCoverageSourceDefault === 'dw' ? 'dw' : 's2';
+      try {
+        cov = await fetchApi('/api/map/timeline/coverage', {
+          year: String(targetYear),
+          coverageSource: covSrc,
+        });
+      } catch (eCv) {
+        console.warn(eCv);
+        cov = null;
+      }
+    }
+    const covSeg = cov && Array.isArray(cov.segments) ? cov.segments : [];
+    const useCovPath = timelineUsesCoverage && covSeg.length > 0;
+    const yr = targetYear;
+
+    if (useCovPath) {
+      /** @type {Array<{ isoWeekStart: number; isoWeekEnd: number; actDeb: string; actFinExcl: string; label: string }>} */
+      const segs = /** @type {*} */ ([]);
+      for (let sx = 0; sx < covSeg.length; sx++) {
+        const raw = covSeg[sx];
+        const o =
+          typeof raw === 'object' && raw != null
+            ? /** @type {Record<string, unknown>} */ (raw)
+            : {};
+        const w0 =
+          typeof o.isoWeekStart === 'number'
+            ? o.isoWeekStart
+            : parseInt(String(o.isoWeekStart || '0'), 10);
+        const w1 =
+          typeof o.isoWeekEnd === 'number'
+            ? o.isoWeekEnd
+            : parseInt(String(o.isoWeekEnd || '0'), 10);
+        const ad = typeof o.actDeb === 'string' ? o.actDeb : '';
+        const af = typeof o.actFinExcl === 'string' ? o.actFinExcl : '';
+        const lab =
+          typeof o.label === 'string'
+            ? o.label
+            : 'S' + w0 + (w0 !== w1 ? '–S' + w1 : '');
+        if (!Number.isFinite(w0) || !Number.isFinite(w1) || !ad || !af)
+          continue;
+        segs.push({
+          isoWeekStart: w0,
+          isoWeekEnd: w1,
+          actDeb: ad,
+          actFinExcl: af,
+          label: lab,
+        });
+      }
+      for (let sj = 0; sj < segs.length; sj++) {
+        const sg = segs[sj];
+        const w0 = sg.isoWeekStart;
+        const w1 = sg.isoWeekEnd;
+        for (let wk = w0; wk <= w1; wk++) pushWeekChrono(yr, wk);
+
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className =
+          'timeline-item' +
+          ((selectedCovIsoStart != null &&
+            selectedCovIsoEnd != null &&
+            selectedCovIsoStart === w0 &&
+            selectedCovIsoEnd === w1 &&
+            selectedActDeb === sg.actDeb &&
+            selectedActFinExcl === sg.actFinExcl)
+            ? ' is-active'
+            : '');
+        b.dataset.mode = 'week';
+        b.dataset.timelineSource = 'coverage';
+        b.dataset.requiresThumb = '1';
+        b.dataset.year = String(yr);
+        b.dataset.isoWeek = String(w0);
+        b.dataset.isoWeekStart = String(w0);
+        b.dataset.isoWeekEnd = String(w1);
+        b.dataset.actDeb = sg.actDeb;
+        b.dataset.actFinExcl = sg.actFinExcl;
+
+        const segYFinal =
+          parseInt(String(sg.actDeb).slice(0, 4), 10) || yr;
+        const w0snap = w0;
+        const w1snap = w1;
+        b.addEventListener('click', async () => {
+          selectedIsoWeek = w0snap;
+          selectedCovIsoStart = w0snap;
+          selectedCovIsoEnd = w1snap;
+          selectedActDeb = sg.actDeb;
+          selectedActFinExcl = sg.actFinExcl;
+          selectedTimelineYear = Number.isFinite(segYFinal)
+            ? segYFinal
+            : yr;
+          syncTimelineActiveStates();
+          try {
+            await refreshDelta(deltaRefreshYear(), deltaLayerEl.value, {
+              actDeb: sg.actDeb,
+              actFinExcl: sg.actFinExcl,
+              isoWeekStart: w0snap,
+              isoWeekEnd: w1snap,
+              isoWeek: w0snap,
+            });
+          } catch (e) {
+            metaEl.textContent = String(e && e.message ? e.message : e);
+          }
+        });
+        b.innerHTML =
+          '<div class="thumb-wrap"><span class="thumb-skel" aria-hidden="true"></span></div>' +
+          '<span class="lbl-week">' +
+          escapeHtml(sg.label) +
+          '</span>' +
+          '<span class="lbl-dates">' +
+          escapeHtml(formatInclusiveDateRangeUtc(sg.actDeb, sg.actFinExcl)) +
+          '</span>';
+        newBtns.push(b);
+      }
+    } else {
+      const weeks = weeksFlat;
+      for (let i = 0; i < weeks.length; i++) {
+        const w = weeks[i];
+        const iw =
+          typeof w.isoWeek === 'number'
+            ? w.isoWeek
+            : parseInt(String(w.isoWeek), 10);
+        if (!Number.isFinite(iw)) continue;
+        pushWeekChrono(yr, iw);
+
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.year = String(yr);
+        b.className =
+          'timeline-item' +
+          (((selectedTimelineYear != null
+            ? selectedTimelineYear === yr
+            : yr === parseInt(yearEl.value, 10)) &&
+          selectedIsoWeek === iw)
+            ? ' is-active'
+            : '');
+        b.dataset.mode = 'week';
+        b.dataset.isoWeek = String(iw);
+        b.dataset.requiresThumb = '1';
+        const dateLine =
+          typeof w.actDeb === 'string' && typeof w.actFinExcl === 'string'
+            ? formatInclusiveDateRangeUtc(w.actDeb, w.actFinExcl)
+            : '';
+        const iws = iw;
+        b.addEventListener('click', async () => {
+          selectedActDeb = null;
+          selectedActFinExcl = null;
+          selectedCovIsoStart = null;
+          selectedCovIsoEnd = null;
+          selectedIsoWeek = iws;
+          selectedTimelineYear = yr;
+          syncTimelineActiveStates();
+          try {
+            await refreshDelta(String(yr), deltaLayerEl.value, { isoWeek: iws });
+          } catch (e) {
+            metaEl.textContent = String(e && e.message ? e.message : e);
+          }
+        });
+        b.innerHTML =
+          '<div class="thumb-wrap"><span class="thumb-skel" aria-hidden="true"></span></div>' +
+          '<span class="lbl-week">S' +
+          iw +
+          '</span>' +
+          '<span class="lbl-dates">' +
+          escapeHtml(dateLine) +
+          '</span>';
+        newBtns.push(b);
+      }
+    }
+
+    insertWeekButtonsInOrder(newBtns, place);
+    timelineLoadedYears.add(targetYear);
+    if (place === 'prepend' && timelineTrackEl) {
+      timelineTrackEl.scrollLeft =
+        prevSl + (timelineTrackEl.scrollWidth - prevW);
+    }
+    observeTimelineThumbs(newBtns);
+  } catch (e) {
+    console.warn('Frise année', targetYear, e);
+  } finally {
+    timelineInjectInFlight = false;
+  }
+}
+
+function wireTimelineCarousel() {
+  if (timelineCarouselWired || !timelineTrackEl) return;
+  timelineCarouselWired = true;
+  timelineScrollPrevEl?.addEventListener('click', () =>
+    void carouselStepOrExtend(-1)
+  );
+  timelineScrollNextEl?.addEventListener('click', () =>
+    void carouselStepOrExtend(1)
+  );
+  let edgeTid = 0;
+  timelineTrackEl.addEventListener(
+    'scroll',
+    () => {
+      window.clearTimeout(edgeTid);
+      edgeTid = window.setTimeout(() => {
+        const el = timelineTrackEl;
+        if (!el || timelineInjectInFlight) return;
+        if (el.scrollLeft <= TIMELINE_EDGE_PX) {
+          void injectAdjacentYearAtEdge('prev');
+        } else if (
+          el.scrollLeft + el.clientWidth >=
+          el.scrollWidth - TIMELINE_EDGE_PX
+        ) {
+          void injectAdjacentYearAtEdge('next');
+        }
+      }, 240);
+    },
+    { passive: true }
+  );
 }
 
 /** @param {string} s */
@@ -1470,14 +2004,17 @@ async function boot() {
     vmaxEl.value = String(def.defaultMax);
     await rebuildTimeline(mapAppCfg);
     await refreshDelta(
-      yearEl.value,
+      deltaRefreshYear(),
       deltaLayerEl.value,
       deltaOptsFromSelection()
     );
   });
 
+  wireTimelineCarousel();
+
   yearEl.addEventListener('change', async () => {
     try {
+      selectedTimelineYear = parseInt(yearEl.value, 10);
       const aux = await fetchApi('/api/map/tiles/aux', { year: yearEl.value });
       addAuxiliaryLayers(aux);
       buildAuxToggles(aux.layers);
@@ -1485,7 +2022,7 @@ async function boot() {
       clearTimelineThumbCache();
       await rebuildTimeline(mapAppCfg);
       await refreshDelta(
-        yearEl.value,
+        deltaRefreshYear(),
         deltaLayerEl.value,
         deltaOptsFromSelection()
       );
@@ -1533,6 +2070,7 @@ async function boot() {
     selectedActFinExcl = null;
     selectedCovIsoStart = null;
     selectedCovIsoEnd = null;
+    selectedTimelineYear = null;
     void rebuildTimeline(mapAppCfg).then(() => scheduleDelta());
   });
 }

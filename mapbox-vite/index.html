@@ -40,7 +40,27 @@
           <span class="timeline-title">Δ semaine ISO</span>
           <span class="muted small timeline-hint" id="timelineHint"></span>
         </div>
-        <div class="timeline-carousel" id="timelineTrack" role="list"></div>
+        <div class="timeline-strip" role="presentation">
+          <button
+            type="button"
+            id="timelineScrollPrev"
+            class="timeline-scroll-btn"
+            aria-label="Semaines précédentes"
+          >
+            ◀
+          </button>
+          <div class="timeline-carousel-wrap">
+            <div class="timeline-carousel" id="timelineTrack" role="list"></div>
+          </div>
+          <button
+            type="button"
+            id="timelineScrollNext"
+            class="timeline-scroll-btn"
+            aria-label="Semaines suivantes"
+          >
+            ▶
+          </button>
+        </div>
       </section>
     </div>
     <script type="module" src="/src/main.js"></script>
