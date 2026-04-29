@@ -344,6 +344,8 @@ h1 {
   font-size: 1.05rem;
   margin: 0 0 0.75rem;
 }
+
+.muted {
   color: #8b949e;
   margin: 0.35rem 0;
 }
@@ -366,7 +368,9 @@ label {
 }
 
 select,
-input[type='number'] {
+input[type='number'],
+input[type='text'],
+input[type='range'] {
   display: block;
   width: 100%;
   margin-top: 0.25rem;
@@ -375,6 +379,150 @@ input[type='number'] {
   border: 1px solid #30363d;
   background: #0d1117;
   color: #e6edf3;
+}
+
+input[type='color'] {
+  display: block;
+  width: 100%;
+  margin-top: 0.25rem;
+  height: 30px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background: #0d1117;
+  cursor: pointer;
+}
+
+fieldset.ign-lidar-block {
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem 0.65rem;
+  margin: 0 0 0.85rem;
+}
+
+fieldset.ign-lidar-block legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8b949e;
+  padding: 0 4px;
+}
+
+.ign-lidar-hint {
+  margin-top: 0.35rem !important;
+}
+
+.ign-lidar-viz-range {
+  margin: 0.5rem 0 0.35rem;
+}
+
+.ign-lidar-viz-range-title {
+  display: block;
+  font-size: 12px;
+  color: #8b949e;
+  margin-bottom: 0.35rem;
+}
+
+.ign-lidar-dual-range {
+  position: relative;
+  height: 28px;
+  margin-bottom: 0.2rem;
+}
+
+.ign-lidar-dual-range input[type='range'] {
+  position: absolute;
+  left: 0;
+  right: 0;
+  width: 100%;
+  margin: 0;
+  height: 28px;
+  pointer-events: none;
+  background: transparent;
+  accent-color: #58a6ff;
+}
+
+.ign-lidar-dual-range input[type='range']::-webkit-slider-thumb {
+  pointer-events: auto;
+}
+
+.ign-lidar-dual-range input[type='range']:first-of-type {
+  z-index: 2;
+}
+
+.ign-lidar-dual-range input[type='range']:last-of-type {
+  z-index: 3;
+}
+
+.ign-lidar-viz-readout {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.ign-lidar-strip-frame {
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #161b22;
+}
+
+.ign-lidar-strip-row {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  width: 100%;
+  min-height: 16px;
+}
+
+.ign-lidar-strip-gap {
+  flex-shrink: 0;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.ign-lidar-legend-strip-inner {
+  flex-shrink: 0;
+  min-width: 2px;
+  height: 16px;
+  box-sizing: border-box;
+}
+
+.ign-lidar-legend-strip-wrap {
+  margin: 0.45rem 0 0.35rem;
+}
+
+.ign-lidar-legend-edge-labels {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 0.25rem;
+}
+
+.ign-lidar-edge-lbl {
+  font-size: 11px;
+  line-height: 1.35;
+  color: #8b949e;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ign-lidar-edge-lbl--right {
+  text-align: right;
+}
+
+.ign-lidar-legend-colors {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+  margin-top: 0.35rem;
+}
+
+.ign-lidar-legend-colors label {
+  margin: 0;
+  font-size: 11px;
+}
+
+fieldset.ign-lidar-block button[type='button'] {
+  margin-top: 0.5rem;
 }
 
 button {

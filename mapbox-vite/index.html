@@ -31,6 +31,88 @@
       <hr />
       <p class="muted">Couches auxiliaires (IGN, S2 abs., …)</p>
       <div id="auxToggles"></div>
+      <hr />
+      <fieldset class="ign-lidar-block">
+        <legend>LiDAR HD sol (IGN)</legend>
+        <label class="ign-lidar-row">
+          <input type="checkbox" id="ignLidarShowBrut" />
+          Afficher le LiDAR brut (tuiles IGN, niveaux de gris)
+        </label>
+        <label class="ign-lidar-row">
+          <input type="checkbox" id="ignLidarShowDegrade" />
+          Afficher le LiDAR couleur (dégradé front, luminance → couleurs)
+        </label>
+        <p class="muted small ign-lidar-hint">
+          Les deux couches peuvent être actives : la couleur est au-dessus du brut. La bande ci‑dessous ne montre que la plage min–max (rien hors intervalle).
+        </p>
+        <label>
+          Opacité (les deux couches)
+          <input type="range" id="opacityIgnLidar" min="0" max="1" step="0.02" value="0.72" />
+        </label>
+        <div class="ign-lidar-viz-range">
+          <span class="ign-lidar-viz-range-title">Plage légende / carte (min–max luminance)</span>
+          <div class="ign-lidar-dual-range" id="ignLidarDualRange" role="group" aria-label="Plage min max luminance">
+            <input type="range" id="ignLidarVizMin" min="0" max="98" value="0" step="1" aria-label="Minimum luminance %" />
+            <input type="range" id="ignLidarVizMax" min="2" max="100" value="100" step="1" aria-label="Maximum luminance %" />
+          </div>
+          <span id="ignLidarVizRangeReadout" class="ign-lidar-viz-readout muted small"></span>
+        </div>
+        <div class="ign-lidar-legend-strip-wrap">
+          <div class="ign-lidar-strip-frame">
+            <div class="ign-lidar-strip-row">
+              <div id="ignLidarLegendGapLeft" class="ign-lidar-strip-gap" aria-hidden="true"></div>
+              <div
+                id="ignLidarLegendStrip"
+                class="ign-lidar-legend-strip-inner"
+                role="img"
+                aria-label="Dégradé de la légende LiDAR HD sol"
+              ></div>
+              <div id="ignLidarLegendGapRight" class="ign-lidar-strip-gap" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="ign-lidar-legend-edge-labels">
+            <span id="ignLidarLegendPreviewLow" class="ign-lidar-edge-lbl"></span>
+            <span id="ignLidarLegendPreviewHigh" class="ign-lidar-edge-lbl ign-lidar-edge-lbl--right"></span>
+          </div>
+        </div>
+        <label>
+          Libellé gauche (bas relief)
+          <input type="text" id="ignLidarLblLow" maxlength="48" autocomplete="off" placeholder="Bas relief" />
+        </label>
+        <label>
+          Libellé droite (haut relief)
+          <input type="text" id="ignLidarLblHigh" maxlength="48" autocomplete="off" placeholder="Haut relief" />
+        </label>
+        <div class="ign-lidar-legend-colors">
+          <label title="Couleur gauche">
+            Gauche
+            <input type="color" id="ignLidarLegC0" value="#1a4988" />
+          </label>
+          <label title="Couleur milieu">
+            Milieu
+            <input type="color" id="ignLidarLegC1" value="#67b869" />
+          </label>
+          <label title="Couleur droite">
+            Droite
+            <input type="color" id="ignLidarLegC2" value="#f7e596" />
+          </label>
+        </div>
+        <label>
+          Position du milieu (% gauche→droite)
+          <input type="range" id="ignLidarLegMid" min="15" max="85" value="50" />
+        </label>
+        <label>
+          Modèle préréglé
+          <select id="ignLidarLegendPreset">
+            <option value="">Personnalisé</option>
+            <option value="terrain">Terrain (bleu→vert→jaune)</option>
+            <option value="neutre">Neutre (gris)</option>
+            <option value="chaud">Chaud (violet→rouge→clair)</option>
+            <option value="froid">Froid (bleu→glacier)</option>
+          </select>
+        </label>
+        <button type="button" id="ignLidarLegendReset">Réinitialiser la légende</button>
+      </fieldset>
       <p id="meta" class="muted small"></p>
     </aside>
     <div class="main-wrap">

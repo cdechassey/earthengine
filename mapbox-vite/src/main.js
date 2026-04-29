@@ -30,6 +30,19 @@ const dwMinEl = document.getElementById('dwMin');
 const opacityDeltaEl = document.getElementById('opacityDelta');
 const resetBtn = document.getElementById('resetDelta');
 const auxTogglesEl = document.getElementById('auxToggles');
+const ignLidarShowBrutEl = document.getElementById('ignLidarShowBrut');
+const ignLidarShowDegradeEl = document.getElementById('ignLidarShowDegrade');
+const opacityIgnLidarEl = document.getElementById('opacityIgnLidar');
+const ignLidarVizMinEl = document.getElementById('ignLidarVizMin');
+const ignLidarVizMaxEl = document.getElementById('ignLidarVizMax');
+const ignLidarLblLowEl = document.getElementById('ignLidarLblLow');
+const ignLidarLblHighEl = document.getElementById('ignLidarLblHigh');
+const ignLidarLegC0El = document.getElementById('ignLidarLegC0');
+const ignLidarLegC1El = document.getElementById('ignLidarLegC1');
+const ignLidarLegC2El = document.getElementById('ignLidarLegC2');
+const ignLidarLegMidEl = document.getElementById('ignLidarLegMid');
+const ignLidarLegendPresetEl = document.getElementById('ignLidarLegendPreset');
+const ignLidarLegendResetEl = document.getElementById('ignLidarLegendReset');
 const metaEl = document.getElementById('meta');
 const timelineTrackEl = document.getElementById('timelineTrack');
 const timelineHintEl = document.getElementById('timelineHint');
@@ -771,6 +784,7 @@ async function reloadStudySiteMaps() {
     const aux = await fetchApi('/api/map/tiles/aux', { year: yearEl.value });
     addAuxiliaryLayers(aux);
     buildAuxToggles(aux.layers);
+    ensureIgnLidarHdLayer();
     fitMapFromBounds(aux.bounds);
     map.jumpTo({ center: [aux.center[1], aux.center[0]], zoom: aux.zoom });
     if (studySiteMarker) {
@@ -841,7 +855,613 @@ async function fetchApi(path, q = {}) {
   return r.json();
 }
 
+const IGN_LIDAR_LEGEND_STORAGE_KEY = 'earthengine.mapbox.ignLidarLegend.v1';
+
+/** Modèles préréglés pour la bande de légende (indépendante du rendu IGN en niveaux de gris). */
+const IGN_LIDAR_LEGEND_PRESETS = {
+  terrain: { c: ['#1a4988', '#67b869', '#f7e596'], midPct: 50 },
+  neutre: { c: ['#242424', '#9e9e9e', '#ececec'], midPct: 50 },
+  chaud: { c: ['#2c0656', '#cf543f', '#fefebd'], midPct: 55 },
+  froid: { c: ['#08306b', '#67a9cf', '#f7fcf5'], midPct: 50 },
+};
+
+/** @returns {{ v: number; c: string[]; midPct: number; lblLow: string; lblHigh: string; preset: string }} */
+function ignLidarLegendDefaults() {
+  const p = IGN_LIDAR_LEGEND_PRESETS.terrain;
+  return {
+    v: 1,
+    c: p.c.slice(),
+    midPct: p.midPct,
+    lblLow: 'Bas relief',
+    lblHigh: 'Haut relief',
+    preset: 'terrain',
+    vizMin: 0,
+    vizMax: 100,
+  };
+}
+
+/** @param {string} hex @param {string} fb */
+function normalizeHexColor(hex, fb) {
+  const s = String(hex || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  return fb;
+}
+
+/** @returns {{ vizMin: number; vizMax: number }} */
+function clampIgnLidarVizPair(lo, hi) {
+  let a = Number.isFinite(Number(lo)) ? Math.round(Number(lo)) : 0;
+  let b = Number.isFinite(Number(hi)) ? Math.round(Number(hi)) : 100;
+  a = Math.max(0, Math.min(98, a));
+  b = Math.max(2, Math.min(100, b));
+  if (a >= b) b = Math.min(100, a + 2);
+  return { vizMin: a, vizMax: b };
+}
+
+/**
+ * Bornes min/max de la plage (%) → couleurs min/max (c0, c2). Couleur milieu (c1) à une position fixe sur le
+ * curseur « milieu » (15–85 % du volet), **sur l’intervalle affiché** [vizMin, vizMax], indépendamment de la
+ * largeur de la plage — sinon, avec l’ancien calcul `(midGlobal - lo) / span`, un intervalle étroit qui ne
+ * recouvre pas le % global faisait tomber c1 (deux couleurs seulement) et changeait la gamme à l’écran.
+ */
+function ignLidarLegendPaletteGeometry(cfg) {
+  const vz = clampIgnLidarVizPair(cfg.vizMin, cfg.vizMax);
+  const loPct = vz.vizMin;
+  const hiPct = vz.vizMax;
+  const spanPct = hiPct - loPct;
+  const lo01 = loPct / 100;
+  const hi01 = hiPct / 100;
+  const span01 = hi01 - lo01;
+
+  const midPctSlider = Math.min(85, Math.max(15, Number(cfg.midPct) || 50));
+  const [c0, c1, c2] = cfg.c;
+
+  if (spanPct <= 0 || span01 <= 1e-9) {
+    return {
+      vz,
+      lo01,
+      hi01,
+      loPct,
+      hiPct,
+      spanPct,
+      tMid: 0.5,
+      threeStop: false,
+      c0,
+      c1,
+      c2,
+      posMidPct: (loPct + hiPct) / 2,
+    };
+  }
+
+  /** Fraction [0,1] le long de l’intervalle utile : même profil que le curseur milieu (15 → 0, 85 → 1). */
+  const tMid = (midPctSlider - 15) / (85 - 15);
+  const eps = 0.018;
+  const threeStop = tMid > eps && tMid < 1 - eps;
+  let posMidPct = loPct + tMid * spanPct;
+  posMidPct = Math.min(hiPct - 0.05, Math.max(loPct + 0.05, posMidPct));
+
+  return {
+    vz,
+    lo01,
+    hi01,
+    loPct,
+    hiPct,
+    spanPct,
+    tMid,
+    threeStop,
+    c0,
+    c1,
+    c2,
+    posMidPct,
+  };
+}
+
+/** Couleur transparente pour masquer la luminance hors plage (`raster-color` sur domaine [0,1]). */
+const IGN_LIDAR_RASTER_TRANSPARENT = 'rgba(0, 0, 0, 0)';
+
+/**
+ * Largeur des fronts aux bornes min/max (évite un léger fondu linéaire vers la zone utile).
+ * @param {number} lo01
+ * @param {number} hi01
+ */
+function ignLidarRasterMaskEps(lo01, hi01) {
+  const span01 = hi01 - lo01;
+  return Math.max(1e-6, Math.min(span01 * 1e-5, lo01, 1 - hi01, 5e-5));
+}
+
+/**
+ * Complète une expression `interpolate` / `raster-value` : zones [0, lo) et (hi, 1] en alpha 0.
+ * Mapbox plaquait sans cela les pixels hors plage sur les couleurs min/max (bords de rampe).
+ * @param {unknown[]} instr
+ * @param {number} lo01
+ * @param {number} hi01
+ * @param {(ins: unknown[]) => void} innerStops lo..hi (strictement dans [0,1])
+ */
+function ignLidarRasterColorPushMaskedRamp(instr, lo01, hi01, innerStops) {
+  const eps = ignLidarRasterMaskEps(lo01, hi01);
+  if (lo01 > eps) {
+    instr.push(0, IGN_LIDAR_RASTER_TRANSPARENT, lo01 - eps, IGN_LIDAR_RASTER_TRANSPARENT);
+  }
+  innerStops(instr);
+  if (hi01 < 1 - eps) {
+    instr.push(hi01 + eps, IGN_LIDAR_RASTER_TRANSPARENT, 1, IGN_LIDAR_RASTER_TRANSPARENT);
+  }
+}
+
+/** Dégradé uniquement sur la bande visible entre vizMin et vizMax (pas de zones hors plage). */
+function ignLidarLegendGradientCss(cfg) {
+  const g = ignLidarLegendPaletteGeometry(cfg);
+  const { c0, c1, c2, threeStop, tMid } = g;
+  if (!threeStop) {
+    return `linear-gradient(to right, ${c0}, ${c2})`;
+  }
+  const pct = Math.round(tMid * 1000) / 10;
+  return (
+    'linear-gradient(to right, ' +
+    c0 +
+    ' 0%, ' +
+    c1 +
+    ' ' +
+    pct +
+    '%, ' +
+    c2 +
+    ' 100%)'
+  );
+}
+
+function loadIgnLidarLegendCfg() {
+  try {
+    const raw = localStorage.getItem(IGN_LIDAR_LEGEND_STORAGE_KEY);
+    if (!raw) return ignLidarLegendDefaults();
+    const j = /** @type {Record<string, unknown>} */ (JSON.parse(raw));
+    const d = ignLidarLegendDefaults();
+    if (!Array.isArray(j.c) || j.c.length !== 3) return d;
+    const c = [
+      normalizeHexColor(String(j.c[0]), d.c[0]),
+      normalizeHexColor(String(j.c[1]), d.c[1]),
+      normalizeHexColor(String(j.c[2]), d.c[2]),
+    ];
+    const midPct = Number.isFinite(Number(j.midPct))
+      ? Math.min(85, Math.max(15, Math.round(Number(j.midPct))))
+      : d.midPct;
+    const vizMin = Number.isFinite(Number(j.vizMin))
+      ? Math.min(98, Math.max(0, Math.round(Number(j.vizMin))))
+      : d.vizMin;
+    let vizMax = Number.isFinite(Number(j.vizMax))
+      ? Math.min(100, Math.max(2, Math.round(Number(j.vizMax))))
+      : d.vizMax;
+    if (vizMin >= vizMax) vizMax = Math.min(100, vizMin + 2);
+    const lblLow =
+      typeof j.lblLow === 'string' && j.lblLow.trim() !== '' ? j.lblLow.trim() : d.lblLow;
+    const lblHigh =
+      typeof j.lblHigh === 'string' && j.lblHigh.trim() !== '' ? j.lblHigh.trim() : d.lblHigh;
+    const presetKey = typeof j.preset === 'string' ? j.preset : '';
+    const preset =
+      presetKey && presetKey in IGN_LIDAR_LEGEND_PRESETS ? presetKey : '';
+    return { v: 1, c, midPct, lblLow, lblHigh, preset, vizMin, vizMax };
+  } catch {
+    return ignLidarLegendDefaults();
+  }
+}
+
+/** @param {{ c: string[]; midPct: number; lblLow: string; lblHigh: string; preset: string }} cfg */
+function persistIgnLidarLegend(cfg) {
+  try {
+    localStorage.setItem(IGN_LIDAR_LEGEND_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    /* quota / mode privé */
+  }
+}
+
+function domToIgnLidarLegendCfg() {
+  const d = ignLidarLegendDefaults();
+  const c0 =
+    ignLidarLegC0El instanceof HTMLInputElement
+      ? ignLidarLegC0El.value
+      : d.c[0];
+  const c1 =
+    ignLidarLegC1El instanceof HTMLInputElement
+      ? ignLidarLegC1El.value
+      : d.c[1];
+  const c2 =
+    ignLidarLegC2El instanceof HTMLInputElement
+      ? ignLidarLegC2El.value
+      : d.c[2];
+  const midRaw =
+    ignLidarLegMidEl instanceof HTMLInputElement
+      ? Number(ignLidarLegMidEl.value)
+      : d.midPct;
+  const midPct = Number.isFinite(midRaw)
+    ? Math.min(85, Math.max(15, Math.round(midRaw)))
+    : d.midPct;
+  const lblLow =
+    ignLidarLblLowEl instanceof HTMLInputElement
+      ? ignLidarLblLowEl.value.trim()
+      : d.lblLow;
+  const lblHigh =
+    ignLidarLblHighEl instanceof HTMLInputElement
+      ? ignLidarLblHighEl.value.trim()
+      : d.lblHigh;
+  const preset =
+    ignLidarLegendPresetEl instanceof HTMLSelectElement
+      ? String(ignLidarLegendPresetEl.value || '').trim()
+      : '';
+  const vz = clampIgnLidarVizPair(
+    ignLidarVizMinEl instanceof HTMLInputElement
+      ? Number(ignLidarVizMinEl.value)
+      : d.vizMin,
+    ignLidarVizMaxEl instanceof HTMLInputElement
+      ? Number(ignLidarVizMaxEl.value)
+      : d.vizMax
+  );
+  return {
+    v: 1,
+    c: [
+      normalizeHexColor(c0, d.c[0]),
+      normalizeHexColor(c1, d.c[1]),
+      normalizeHexColor(c2, d.c[2]),
+    ],
+    midPct,
+    lblLow: lblLow || d.lblLow,
+    lblHigh: lblHigh || d.lblHigh,
+    preset: preset in IGN_LIDAR_LEGEND_PRESETS ? preset : '',
+    vizMin: vz.vizMin,
+    vizMax: vz.vizMax,
+  };
+}
+
+/** @param {{ c: string[]; midPct: number; lblLow: string; lblHigh: string; preset: string; vizMin?: number; vizMax?: number }} cfg */
+function applyIgnLidarLegendCfgToDom(cfg) {
+  const d = ignLidarLegendDefaults();
+  const merged = {
+    ...d,
+    ...cfg,
+    c:
+      cfg.c && cfg.c.length === 3
+        ? [
+            normalizeHexColor(cfg.c[0], d.c[0]),
+            normalizeHexColor(cfg.c[1], d.c[1]),
+            normalizeHexColor(cfg.c[2], d.c[2]),
+          ]
+        : d.c.slice(),
+    midPct:
+      Number.isFinite(cfg.midPct)
+        ? Math.min(85, Math.max(15, Math.round(Number(cfg.midPct))))
+        : d.midPct,
+    lblLow: cfg.lblLow || d.lblLow,
+    lblHigh: cfg.lblHigh || d.lblHigh,
+    preset: cfg.preset && cfg.preset in IGN_LIDAR_LEGEND_PRESETS ? cfg.preset : '',
+    vizMin:
+      cfg.vizMin != null && Number.isFinite(Number(cfg.vizMin))
+        ? Number(cfg.vizMin)
+        : d.vizMin,
+    vizMax:
+      cfg.vizMax != null && Number.isFinite(Number(cfg.vizMax))
+        ? Number(cfg.vizMax)
+        : d.vizMax,
+  };
+  const vzDom = clampIgnLidarVizPair(merged.vizMin, merged.vizMax);
+  merged.vizMin = vzDom.vizMin;
+  merged.vizMax = vzDom.vizMax;
+  if (
+    ignLidarLegC0El instanceof HTMLInputElement &&
+    ignLidarLegC1El instanceof HTMLInputElement &&
+    ignLidarLegC2El instanceof HTMLInputElement
+  ) {
+    ignLidarLegC0El.value = merged.c[0];
+    ignLidarLegC1El.value = merged.c[1];
+    ignLidarLegC2El.value = merged.c[2];
+  }
+  if (ignLidarLegMidEl instanceof HTMLInputElement)
+    ignLidarLegMidEl.value = String(merged.midPct);
+  if (ignLidarLblLowEl instanceof HTMLInputElement)
+    ignLidarLblLowEl.value = merged.lblLow;
+  if (ignLidarLblHighEl instanceof HTMLInputElement)
+    ignLidarLblHighEl.value = merged.lblHigh;
+  if (ignLidarLegendPresetEl instanceof HTMLSelectElement)
+    ignLidarLegendPresetEl.value = merged.preset || '';
+  if (ignLidarVizMinEl instanceof HTMLInputElement)
+    ignLidarVizMinEl.value = String(merged.vizMin);
+  if (ignLidarVizMaxEl instanceof HTMLInputElement)
+    ignLidarVizMaxEl.value = String(merged.vizMax);
+}
+
+/**
+ * Palette carte dégradée : rampe définie sur [0,1] avec hors-plage transparent (cf. `ignLidarRasterColorPushMaskedRamp`).
+ * Entre lo et hi : c0 → c2 avec c1 à `tMid` (aligné sur la légende).
+ */
+function ignLidarHdRasterLegendPaint(cfg) {
+  const g = ignLidarLegendPaletteGeometry(cfg);
+  const { lo01, hi01, threeStop, c0, c1, c2, tMid } = g;
+  const span01 = hi01 - lo01;
+  /** @type {unknown[]} */
+  const rasterColor = ['interpolate', ['linear'], ['raster-value']];
+  ignLidarRasterColorPushMaskedRamp(rasterColor, lo01, hi01, (ins) => {
+    if (!threeStop) {
+      ins.push(lo01, c0, hi01, c2);
+    } else {
+      const midLum = lo01 + tMid * span01;
+      ins.push(lo01, c0, midLum, c1, hi01, c2);
+    }
+  });
+  return {
+    'raster-color': rasterColor,
+    'raster-color-range': [0, 1],
+    'raster-color-mix': [0.2126, 0.7152, 0.0722, 0],
+  };
+}
+
+/** Calque brut : N/B sur la plage ; transparent en dehors (même bornes que le dégradé). */
+function ignLidarHdRasterRawPaint(cfg) {
+  const vz = clampIgnLidarVizPair(cfg.vizMin, cfg.vizMax);
+  const lo01 = vz.vizMin / 100;
+  const hi01 = vz.vizMax / 100;
+  /** @type {unknown[]} */
+  const rasterColor = ['interpolate', ['linear'], ['raster-value']];
+  ignLidarRasterColorPushMaskedRamp(rasterColor, lo01, hi01, (ins) => {
+    ins.push(lo01, '#000000', hi01, '#ffffff');
+  });
+  return {
+    'raster-color': rasterColor,
+    'raster-color-range': [0, 1],
+    'raster-color-mix': [0.2126, 0.7152, 0.0722, 0],
+  };
+}
+
+function applyIgnLidarHdMapPaint() {
+  if (!map) return;
+  const cfg = domToIgnLidarLegendCfg();
+
+  if (map.getLayer(IGN_LIDAR_HD_LAYER_RAW)) {
+    const pr = ignLidarHdRasterRawPaint(cfg);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_RAW, 'raster-color', pr['raster-color']);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_RAW, 'raster-color-range', pr['raster-color-range']);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_RAW, 'raster-color-mix', pr['raster-color-mix']);
+  }
+  if (map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT)) {
+    const p = ignLidarHdRasterLegendPaint(cfg);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_GRADIENT, 'raster-color', p['raster-color']);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_GRADIENT, 'raster-color-range', p['raster-color-range']);
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_GRADIENT, 'raster-color-mix', p['raster-color-mix']);
+  }
+}
+
+/** Met à jour bande dégradée + libellés sous la bande, persiste et applique la palette sur la carte (Mapbox `raster-color`). */
+function refreshIgnLidarLegendUi() {
+  const cfg = domToIgnLidarLegendCfg();
+  persistIgnLidarLegend(cfg);
+  const vz = clampIgnLidarVizPair(cfg.vizMin, cfg.vizMax);
+  const span = Math.max(0.5, vz.vizMax - vz.vizMin);
+
+  const gapL = document.getElementById('ignLidarLegendGapLeft');
+  const gapR = document.getElementById('ignLidarLegendGapRight');
+  const strip = document.getElementById('ignLidarLegendStrip');
+  if (gapL instanceof HTMLElement) gapL.style.flex = '0 0 ' + vz.vizMin + '%';
+  if (gapR instanceof HTMLElement) gapR.style.flex = '0 0 ' + (100 - vz.vizMax) + '%';
+  if (strip instanceof HTMLElement) {
+    strip.style.flex = '0 0 ' + span + '%';
+    strip.style.background = ignLidarLegendGradientCss(cfg);
+  }
+
+  const readout = document.getElementById('ignLidarVizRangeReadout');
+  if (readout)
+    readout.textContent =
+      'Min ' + cfg.vizMin + ' % · Max ' + cfg.vizMax + ' % (luminance)';
+  const pl = document.getElementById('ignLidarLegendPreviewLow');
+  const ph = document.getElementById('ignLidarLegendPreviewHigh');
+  if (pl) pl.textContent = cfg.lblLow;
+  if (ph) ph.textContent = cfg.lblHigh;
+  applyIgnLidarHdMapPaint();
+}
+
+function wireIgnLidarLegendUi() {
+  applyIgnLidarLegendCfgToDom(loadIgnLidarLegendCfg());
+  refreshIgnLidarLegendUi();
+
+  const markCustom = () => {
+    if (ignLidarLegendPresetEl instanceof HTMLSelectElement)
+      ignLidarLegendPresetEl.value = '';
+    refreshIgnLidarLegendUi();
+  };
+
+  ignLidarLblLowEl?.addEventListener('input', () => refreshIgnLidarLegendUi());
+  ignLidarLblHighEl?.addEventListener('input', () => refreshIgnLidarLegendUi());
+  ignLidarLegC0El?.addEventListener('input', markCustom);
+  ignLidarLegC1El?.addEventListener('input', markCustom);
+  ignLidarLegC2El?.addEventListener('input', markCustom);
+  ignLidarLegMidEl?.addEventListener('input', markCustom);
+
+  ignLidarLegendPresetEl?.addEventListener('change', () => {
+    const key =
+      ignLidarLegendPresetEl instanceof HTMLSelectElement
+        ? ignLidarLegendPresetEl.value.trim()
+        : '';
+    if (key && IGN_LIDAR_LEGEND_PRESETS[key]) {
+      const p = IGN_LIDAR_LEGEND_PRESETS[key];
+      if (
+        ignLidarLegC0El instanceof HTMLInputElement &&
+        ignLidarLegC1El instanceof HTMLInputElement &&
+        ignLidarLegC2El instanceof HTMLInputElement
+      ) {
+        ignLidarLegC0El.value = p.c[0];
+        ignLidarLegC1El.value = p.c[1];
+        ignLidarLegC2El.value = p.c[2];
+      }
+      if (ignLidarLegMidEl instanceof HTMLInputElement)
+        ignLidarLegMidEl.value = String(p.midPct);
+    }
+    refreshIgnLidarLegendUi();
+  });
+
+  ignLidarLegendResetEl?.addEventListener('click', () => {
+    applyIgnLidarLegendCfgToDom(ignLidarLegendDefaults());
+    refreshIgnLidarLegendUi();
+  });
+
+  function syncIgnLidarVizSlidersThenLegend() {
+    if (
+      ignLidarVizMinEl instanceof HTMLInputElement &&
+      ignLidarVizMaxEl instanceof HTMLInputElement
+    ) {
+      const vz = clampIgnLidarVizPair(
+        Number(ignLidarVizMinEl.value),
+        Number(ignLidarVizMaxEl.value)
+      );
+      ignLidarVizMinEl.value = String(vz.vizMin);
+      ignLidarVizMaxEl.value = String(vz.vizMax);
+    }
+    refreshIgnLidarLegendUi();
+  }
+  ignLidarVizMinEl?.addEventListener('input', syncIgnLidarVizSlidersThenLegend);
+  ignLidarVizMaxEl?.addEventListener('input', syncIgnLidarVizSlidersThenLegend);
+}
+
 const EE_TILE_HOST = 'earthengine.googleapis.com';
+
+const IGN_LIDAR_HD_SRC = 'ign-lidar-hd-src';
+const IGN_LIDAR_HD_LAYER_RAW = 'ign-lidar-hd-brut';
+const IGN_LIDAR_HD_LAYER_GRADIENT = 'ign-lidar-hd-degrade';
+
+const IGN_LIDAR_HD_LAYER_IDS = {
+  mnh: 'IGNF_LIDAR-HD_MNH_ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW',
+  mnt: 'IGNF_LIDAR-HD_MNT_ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW',
+  mns: 'IGNF_LIDAR-HD_MNS_ELEVATION.ELEVATIONGRIDCOVERAGE.SHADOW',
+};
+
+/** WMTS Géoplateforme LiDAR HD (MNT sol ombré par défaut) — `tilerow` = Y tuiles XYZ/WebMercator. */
+function ignLidarHdTileTemplate() {
+  const raw = String(import.meta.env.VITE_IGN_LIDAR_HD_LAYER || 'mnt').trim().toLowerCase();
+  const layerId = IGN_LIDAR_HD_LAYER_IDS[raw] || IGN_LIDAR_HD_LAYER_IDS.mnt;
+  let u =
+    'https://data.geopf.fr/wmts?' +
+    'layer=' +
+    encodeURIComponent(layerId) +
+    '&style=normal&tilematrixset=PM_0_18' +
+    '&tilematrix={z}&tilecol={x}&tilerow={y}' +
+    '&Service=WMTS&Request=GetTile&Version=1.0.0&Format=image/png';
+  const k = String(import.meta.env.VITE_IGN_GEOPF_API_KEY || '').trim();
+  if (k) u += '&api_key=' + encodeURIComponent(k);
+  return u;
+}
+
+function syncIgnLidarHdStyle() {
+  if (!map) return;
+  const showBrut =
+    ignLidarShowBrutEl instanceof HTMLInputElement && ignLidarShowBrutEl.checked;
+  const showDeg =
+    ignLidarShowDegradeEl instanceof HTMLInputElement &&
+    ignLidarShowDegradeEl.checked;
+  const op =
+    opacityIgnLidarEl instanceof HTMLInputElement
+      ? Number(opacityIgnLidarEl.value)
+      : 0.72;
+  const opPaint = Number.isFinite(op) ? op : 0.72;
+  if (map.getLayer(IGN_LIDAR_HD_LAYER_RAW)) {
+    map.setLayoutProperty(
+      IGN_LIDAR_HD_LAYER_RAW,
+      'visibility',
+      showBrut ? 'visible' : 'none'
+    );
+    map.setPaintProperty(IGN_LIDAR_HD_LAYER_RAW, 'raster-opacity', opPaint);
+  }
+  if (map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT)) {
+    map.setLayoutProperty(
+      IGN_LIDAR_HD_LAYER_GRADIENT,
+      'visibility',
+      showDeg ? 'visible' : 'none'
+    );
+    map.setPaintProperty(
+      IGN_LIDAR_HD_LAYER_GRADIENT,
+      'raster-opacity',
+      opPaint
+    );
+  }
+}
+
+function ignLidarHdInsertBeforeDelta() {
+  return map && map.getLayer('delta-raster') ? 'delta-raster' : undefined;
+}
+
+function sharedIgnLidarOpacity() {
+  const op =
+    opacityIgnLidarEl instanceof HTMLInputElement
+      ? Number(opacityIgnLidarEl.value)
+      : 0.72;
+  return Number.isFinite(op) ? op : 0.72;
+}
+
+/** Raster IGN en N/B (`raster-color`) ; hors plage transparent comme le dégradé. */
+function ignLidarHdRasterRawLayerOpts() {
+  const cfg = domToIgnLidarLegendCfg();
+  return {
+    id: IGN_LIDAR_HD_LAYER_RAW,
+    type: 'raster',
+    source: IGN_LIDAR_HD_SRC,
+    maxzoom: 18,
+    paint: {
+      ...ignLidarHdRasterRawPaint(cfg),
+      'raster-opacity': sharedIgnLidarOpacity(),
+    },
+    layout: { visibility: 'none' },
+  };
+}
+
+/** Raster IGN avec palette front (`raster-color`). */
+function ignLidarHdRasterGradientLayerOpts() {
+  const cfg = domToIgnLidarLegendCfg();
+  const p = ignLidarHdRasterLegendPaint(cfg);
+  return {
+    id: IGN_LIDAR_HD_LAYER_GRADIENT,
+    type: 'raster',
+    source: IGN_LIDAR_HD_SRC,
+    maxzoom: 18,
+    paint: {
+      ...p,
+      'raster-opacity': sharedIgnLidarOpacity(),
+    },
+    layout: { visibility: 'none' },
+  };
+}
+function ensureIgnLidarHdLayer() {
+  if (!map) return;
+  const want = ignLidarHdTileTemplate();
+  const existing = map.getSource(IGN_LIDAR_HD_SRC);
+  if (existing && existing.type === 'raster') {
+    const tiles = /** @type {{ tiles?: string[] }} */ (existing).tiles;
+    if (tiles?.[0] === want) {
+      if (!map.getLayer(IGN_LIDAR_HD_LAYER_RAW)) {
+        map.addLayer(
+          ignLidarHdRasterRawLayerOpts(),
+          ignLidarHdInsertBeforeDelta()
+        );
+      }
+      if (!map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT)) {
+        map.addLayer(
+          ignLidarHdRasterGradientLayerOpts(),
+          ignLidarHdInsertBeforeDelta()
+        );
+      }
+      syncIgnLidarHdStyle();
+      applyIgnLidarHdMapPaint();
+      return;
+    }
+    if (map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT))
+      map.removeLayer(IGN_LIDAR_HD_LAYER_GRADIENT);
+    if (map.getLayer(IGN_LIDAR_HD_LAYER_RAW))
+      map.removeLayer(IGN_LIDAR_HD_LAYER_RAW);
+    map.removeSource(IGN_LIDAR_HD_SRC);
+  }
+  map.addSource(IGN_LIDAR_HD_SRC, {
+    type: 'raster',
+    tiles: [want],
+    tileSize: 256,
+    maxzoom: 18,
+    attribution: '© IGN / Géoplateforme · LiDAR HD',
+  });
+  map.addLayer(ignLidarHdRasterRawLayerOpts(), ignLidarHdInsertBeforeDelta());
+  map.addLayer(ignLidarHdRasterGradientLayerOpts(), ignLidarHdInsertBeforeDelta());
+  syncIgnLidarHdStyle();
+  applyIgnLidarHdMapPaint();
+}
 
 /**
  * Mapbox GL charge les tuiles raster via fetch/WebGL : les URL EE OAuth n’incluent pas le jeton
@@ -1867,6 +2487,7 @@ function buildAuxToggles(layers) {
 }
 
 async function boot() {
+  wireIgnLidarLegendUi();
   if (!token) {
     hintEl.hidden = false;
     hintEl.textContent =
@@ -1986,6 +2607,7 @@ async function boot() {
     const aux = await fetchApi('/api/map/tiles/aux', { year: yearEl.value });
     addAuxiliaryLayers(aux);
     buildAuxToggles(aux.layers);
+    ensureIgnLidarHdLayer();
     fitMapFromBounds(aux.bounds);
     map.jumpTo({ center: [aux.center[1], aux.center[0]], zoom: aux.zoom });
 
@@ -2018,6 +2640,7 @@ async function boot() {
       const aux = await fetchApi('/api/map/tiles/aux', { year: yearEl.value });
       addAuxiliaryLayers(aux);
       buildAuxToggles(aux.layers);
+      ensureIgnLidarHdLayer();
       fitMapFromBounds(aux.bounds);
       clearTimelineThumbCache();
       await rebuildTimeline(mapAppCfg);
@@ -2051,6 +2674,10 @@ async function boot() {
       map.setPaintProperty('delta-raster', 'raster-opacity', Number(opacityDeltaEl.value));
     }
   });
+
+  ignLidarShowBrutEl?.addEventListener('change', () => syncIgnLidarHdStyle());
+  ignLidarShowDegradeEl?.addEventListener('change', () => syncIgnLidarHdStyle());
+  opacityIgnLidarEl?.addEventListener('input', () => syncIgnLidarHdStyle());
 
   resetBtn.addEventListener('click', () => {
     const def = currentDefaultsForLayer(cfg.legend, deltaLayerEl.value);
