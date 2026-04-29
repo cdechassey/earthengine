@@ -1,34 +1,53 @@
-"""Initialise Google Earth Engine (Python) — à lancer depuis Cursor après authentification.
-
-Pour les scripts JavaScript style Code Editor, préférer :
-  EE_PROJECT_ID=... GOOGLE_APPLICATION_CREDENTIALS=... npm run ee -- mon_script.js
-voir scripts/ee-run.js
-"""
+"""Earth Engine Python : OAuth utilisateur ou compte service (credentials ADC)."""
 
 from __future__ import annotations
 
+import os
 import sys
 
 import ee
 
+from py_map.ee_cloud_key_env import initialize_without_cloud_key_polluting_discovery
+from py_map.load_env import load_env
 
-def init_earth_engine(project: str | None = None) -> None:
-    """Authentifie et initialise la session EE. `project` = ID projet GCP (ex. my-project-123)."""
+load_env()
+
+
+def init_earth_engine(*, authenticate_first: bool = False, auth_mode: str | None = None, project: str | None = None) -> None:
+    """Initialise la session EE.
+
+    - OAuth : lancer une fois ``authenticate_first=True``, ou
+      ``python scripts/ee_authenticate_oauth.py``.
+    - Compte de service : utiliser ``GOOGLE_APPLICATION_CREDENTIALS`` puis
+      ``ee.Initialize()`` sans ``authenticate_first``.
+    """
+    if authenticate_first:
+        mode = auth_mode or os.environ.get("EE_AUTH_MODE", "localhost")
+        ee.Authenticate(auth_mode=mode)
     kwargs = {}
-    if project:
-        kwargs["project"] = project
-    ee.Initialize(**kwargs)
+    pid = project or os.environ.get("EE_PROJECT_ID")
+    if pid:
+        kwargs["project"] = pid
+
+    def _init() -> None:
+        ee.Initialize(**kwargs)
+
+    initialize_without_cloud_key_polluting_discovery(_init)
 
 
 def smoke_test() -> dict:
-    """Requête minimale pour vérifier que EE répond."""
     return ee.Image(1).getInfo()
 
 
 def main() -> int:
-    project = sys.argv[1] if len(sys.argv) > 1 else None
+    import argparse
+
+    p = argparse.ArgumentParser(description="Test Earth Engine (OAuth ou SA).")
+    p.add_argument("project", nargs="?", help="Projet GCP EE (sinon EE_PROJECT_ID)")
+    p.add_argument("--auth", action="store_true", help="Appeler ee.Authenticate() puis Initialize")
+    args = p.parse_args()
     try:
-        init_earth_engine(project=project)
+        init_earth_engine(authenticate_first=args.auth, project=args.project)
         info = smoke_test()
     except ee.EEException as e:
         print("Earth Engine:", e, file=sys.stderr)

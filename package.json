@@ -6,15 +6,29 @@
   "scripts": {
     "ee": "node scripts/ee-run.js",
     "ee:smoke": "node scripts/ee-run.js --smoke",
-    "web": "node server/index.js",
+    "ee:dev": "node --watch --watch-path=scripts scripts/ee-run.js",
+    "web": "node --watch --watch-path=server --watch-path=public server/index.js",
+    "map:oauth": "./.venv/bin/python -m uvicorn py_map.map_api:app --host 127.0.0.1 --port 3050 --reload --reload-dir py_map",
+    "ee:oauth": "./.venv/bin/python scripts/ee_authenticate_oauth.py",
+    "map:dev": "npm run dev --prefix mapbox-vite",
+    "map:build": "npm run build --prefix mapbox-vite",
+    "dev": "concurrently -n web,oauth,map -c blue,magenta,green \"npm run web\" \"npm run map:oauth\" \"npm run map:dev\"",
+    "restart": "bash scripts/relaunch-dev.sh",
+    "restart:bg": "bash scripts/relaunch-dev.sh --bg",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=20"
+  },
   "type": "commonjs",
   "dependencies": {
     "@google/earthengine": "^1.7.25",
     "express": "^5.2.1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
   }
 }

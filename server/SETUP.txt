@@ -17,6 +17,15 @@ Carte web Earth Engine — prérequis (aligné sur scripts/ee-run.js)
    EE_PROJECT_ID=votre-projet
    GOOGLE_APPLICATION_CREDENTIALS=/chemin/absolu/cle-service-account.json
 
+3b. Alternative OAuth utilisateur (sans JSON compte de service) — Python
+   — Installe les deps : pip install -r requirements.txt (dans le venv du projet).
+   — .env à la racine : EE_PROJECT_ID=votre-projet  (obligatoire)
+   — Une fois : python scripts/ee_authenticate_oauth.py
+     (ouvre le navigateur ; jetons dans ~/.config/earthengine/credentials)
+   — Démarrage API cartes Δ : npm run map:oauth  → http://127.0.0.1:3050
+   — Le front Vite (mapbox-vite) envoie déjà /api/map vers ce port (voir vite.config.js).
+   — Optionnel : EE_AUTH_MODE (ex. notebook si pas de navigateur local).
+
 4. Raster perso IGN (couche CHM/MNS « 9 », optionnelle)
    USER_IGN_SURFACE_IMAGE_ID=projects/xxx/assets/yyy  ou users/xxx/chm
 
@@ -27,9 +36,25 @@ Carte web Earth Engine — prérequis (aligné sur scripts/ee-run.js)
 6. Zones / fenêtre temporelle
    — Défaut copié depuis densite_foret_multicapteurs_gee.js (point GPS, buffer).
    — Personnaliser EE_LON, EE_LAT, EE_BUFFER_M dans .env.
-   — Toute évolution dans le script GEE principal doit être recopiée dans
-     server/eePipeline.js (même logique).
+   — Toute évolution dans densite_foret_multicapteurs_gee.js doit être reflétée dans
+     server/densiteEeMirror.js (Δ saisonniers, couche auxiliaires). L’ancien leaflet
+     /api/session utilise encore server/eePipeline.js (logique simplifiée).
 
-7. Sécurité
-   — Les réponses JSON contiennent des URL de tuiles signées avec token.
+7. Interface Mapbox (Vite), locale — terminaux séparés
+   
+   a) Toujours : npm run web   → Express http://127.0.0.1:3040  (health + /api/session leaf)
+   
+   b) Cartes Δ OAuth : npm run map:oauth  → FastAPI http://127.0.0.1:3050  (/api/map/* uniquement).
+   
+   c) Frontend : npm run map:dev depuis mapbox-vite  → UI http://127.0.0.1:5173
+      Le proxy envoie /api/map vers 3050 puis le reste /api vers 3040.
+
+   Dans mapbox-vite/, copier env.template vers .env.local puis :
+   — VITE_MAPBOX_TOKEN depuis https://account.mapbox.com/access-tokens/
+   Sans jeton Mapbox le fond passe sur OSM en raster (fallback).
+
+   Copie statique du script EE : mapbox-vite/public/reference/densite_foret_multicapteurs_gee.js
+
+8. Sécurité
+   — Les réponses JSON contiennent des URL de tuiles signées avec token EE.
    — N’expose pas ce serveur sur Internet sans protection (auth reverse proxy, etc.).

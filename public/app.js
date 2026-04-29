@@ -7,11 +7,36 @@
 
   /** @typedef {{ meta: Record<string, unknown>, center: [number, number], zoom: number, bounds: [[number,number],[number,number]], layers: Array<{ id:string, name:string, tileUrl:string, opacity:number, visible:boolean, zIndex:number }> }} Session */
 
+  /** @param {unknown} j @param {string} fb */
+  function httpErrorDetail(j, fb) {
+    if (!j || typeof j !== 'object') return fb;
+    const o = /** @type {{ error?: unknown, detail?: unknown }} */ (j);
+    if (typeof o.error === 'string' && o.error) return o.error;
+    const d = o.detail;
+    if (typeof d === 'string') return d;
+    if (Array.isArray(d)) {
+      var parts = [];
+      for (var i = 0; i < d.length; i++) {
+        var row = /** @type {{ msg?: string }} */ (d[i]);
+        parts.push(typeof row.msg === 'string' ? row.msg : JSON.stringify(d[i]));
+      }
+      return parts.join('; ');
+    }
+    return fb;
+  }
+
   async function loadSession() {
     const r = await fetch('/api/session');
-    const j = /** @type {Session | { error?: string }} */ (await r.json());
+    /** @type {Session | Record<string, unknown>} */
+    var j = {};
+    try {
+      j = /** @type {Record<string, unknown>} */ (await r.json());
+    } catch (_) {
+      /* ignore */
+    }
     if (!r.ok) {
-      throw new Error((j && 'error' in j && j.error) || r.statusText);
+      const fb = r.statusText || 'Erreur réseau';
+      throw new Error(httpErrorDetail(j, fb));
     }
     return /** @type {Session} */ (j);
   }

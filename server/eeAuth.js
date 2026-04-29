@@ -5,15 +5,33 @@ const fs = require('fs');
 const path = require('path');
 const ee = require('@google/earthengine');
 const { loadEnv } = require('./loadEnv');
+const { pickCredentialPathRaw, resolveCredentialAbsPath } = require('./serviceAccountEnv');
 
 loadEnv();
 
+/** Paramètre `key=` des URLs de tuiles EE. Désactivé par défaut : une clé restreinte peut provoquer des 403 Discovery (même logique que EE Python). Activer avec EE_APPLY_CLOUD_API_KEY=1. */
+function applyCloudApiKeyFromEnv() {
+  const v = String(process.env.EE_APPLY_CLOUD_API_KEY || '').toLowerCase();
+  if (v !== '1' && v !== 'true' && v !== 'yes') return;
+  const k =
+    process.env.GOOGLE_CLOUD_API_KEY ||
+    process.env.GCLOUD_API_KEY ||
+    process.env.EE_CLOUD_API_KEY;
+  if (k) {
+    ee.data.setApiKey(String(k));
+  }
+}
+applyCloudApiKeyFromEnv();
+
 function loadPrivateKey() {
-  const p = process.env.GOOGLE_APPLICATION_CREDENTIALS || process.env.EE_PRIVATE_KEY_PATH;
-  if (!p) {
+  const raw = pickCredentialPathRaw();
+  if (!raw) {
     throw new Error('GOOGLE_APPLICATION_CREDENTIALS ou EE_PRIVATE_KEY_PATH requis (JSON compte de service EE).');
   }
-  const abs = path.isAbsolute(p) ? p : path.join(process.cwd(), p);
+  const abs = resolveCredentialAbsPath(raw);
+  if (!abs || !fs.existsSync(abs)) {
+    throw new Error(`Fichier compte de service introuvable : ${abs || raw}`);
+  }
   return JSON.parse(fs.readFileSync(abs, 'utf8'));
 }
 

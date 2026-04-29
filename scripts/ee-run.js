@@ -8,6 +8,8 @@
  *   3. Exporter GOOGLE_APPLICATION_CREDENTIALS=/chemin/vers/cle.json
  *      ou EE_PRIVATE_KEY_PATH (équivalent).
  *
+ * Optionnel : GOOGLE_CLOUD_API_KEY + EE_APPLY_CLOUD_API_KEY=1 (sinon ignoré ; évite 403 Discovery si clé trop restreinte).
+ *
  * Projet GCP (EE API activée) :
  *   export EE_PROJECT_ID=mon-projet-cloud
  *
@@ -41,6 +43,14 @@ function loadDotEnv() {
   }
 }
 loadDotEnv();
+
+{
+  const applied = String(process.env.EE_APPLY_CLOUD_API_KEY || '').toLowerCase();
+  const want = applied === '1' || applied === 'true' || applied === 'yes';
+  const ak =
+    process.env.GOOGLE_CLOUD_API_KEY || process.env.GCLOUD_API_KEY || process.env.EE_CLOUD_API_KEY;
+  if (want && ak) ee.data.setApiKey(String(ak));
+}
 
 /** @typedef {{ mapid?: string; token?: string }} MapId */
 

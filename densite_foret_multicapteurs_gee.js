@@ -2,7 +2,7 @@
  * densite_foret_multicapteurs_gee.js
  *
  * Croissance saisonnière (fin hiver → période actuelle) : **Δ indices agronomiques** sur S2
- * (+ Δ Dynamic World arbres, Δ NDVI Landsat, Δ rapport radar S1).
+ * (+ Δ Dynamic World arbres+arbustif+vég.&nbsp;inondée, Δ NDVI Landsat, Δ rapport radar S1).
  * Palette Δ : rouge (forte baisse) → jaune (faible variation) → vert (forte hausse / « accélération » verte).
  *
  * Panneau **« Légende / stretch »** : réglage min / max / opacité. Le **stretch** associe toujours la
@@ -11,12 +11,13 @@
  *
  * **Dynamic World** : les bandes sont des **probabilités posterieures du modèle** (0 à 1) par pixel,
  * pas une densité biométrique mesurée in situ. Pour un rendu lisible et proche d’usage courant (`%`),
- * on affiche **`P(arbres) × 100`** (%) pour le seuil masque ; le **Δ entre fenêtre hiver et printemps**
+ * on utilise la **somme** `P(trees)+P(shrub_and_scrub)+P(flooded_vegetation)` puis **`× 100`** (%) pour le seuil masque ;
+ * le **Δ entre fenêtre hiver et printemps**
  * en **points de pourcentage** (pp) = différence entre deux pourcentages. Rappel : cela reflète la
  * sémantique du modèle (vue satellitaire), pas une valeur terrain réglementaire.
  *
- * **Années** : même calendrier chaque année (fin mars « hiver », avril « actuel ») pour comparer
- * interannuel sans dérive de saison. Sélecteur d’année + rechargement des rasters Δ et des couches aides.
+ * **Plages** : défaut = fin mars (hiver) / avril (printemps), comme avant ; **MM‑JJ** éditables + année,
+ * puis « Appliquer les plages ». Sélecteur d’année relance aussi le calcul avec les MM‑JJ courants.
  */
 
 var POINT_GPS_WGS84 = [2.7907361870012926, 49.20642222349894];
@@ -24,22 +25,32 @@ var point = ee.Geometry.Point(POINT_GPS_WGS84);
 var roi = point.buffer(2000);
 
 /**
- * Dates **relativement fixes** pour chaque année Y (mêmes fenêtres d’une année sur l’autre).
- * Fins exclusives EE : `_finExcl` = lendemain du dernier jour voulu.
+ * Suffixes **MM-JJ** (année = sélecteur) — défaut = anciennes valeurs en dur du script.
+ * Fins exclusives EE : `*_FinExcl` = lendemain du dernier jour voulu (ex. 24 → couvre jusqu’au 23 inclus).
  */
-function seasonDatesForYear(year) {
+var DATE_FIN_HIVER_DEB_DEF = '03-01';
+var DATE_FIN_HIVER_FIN_EXCL_DEF = '03-24';
+var DATE_PRINTEMPS_DEB_DEF = '04-01';
+var DATE_PRINTEMPS_FIN_EXCL_DEF = '04-29';
+
+function seasonDatesForYear(year, seasonMd) {
   var y = String(year);
+  var md = seasonMd || {};
+  var fh = (md.finHiverDeb && String(md.finHiverDeb).trim()) || DATE_FIN_HIVER_DEB_DEF;
+  var fhex = (md.finHiverFinExcl && String(md.finHiverFinExcl).trim()) || DATE_FIN_HIVER_FIN_EXCL_DEF;
+  var pd = (md.printempsDeb && String(md.printempsDeb).trim()) || DATE_PRINTEMPS_DEB_DEF;
+  var pex = (md.printempsFinExcl && String(md.printempsFinExcl).trim()) || DATE_PRINTEMPS_FIN_EXCL_DEF;
   return {
-    finHiverDeb: y + '-03-01',
-    finHiverFinExcl: y + '-03-24',
-    printempsDeb: y + '-04-01',
-    printempsFinExcl: y + '-04-29'
+    finHiverDeb: y + '-' + fh,
+    finHiverFinExcl: y + '-' + fhex,
+    printempsDeb: y + '-' + pd,
+    printempsFinExcl: y + '-' + pex
   };
 }
 
-/** État saisonnier Δ + couches auxiliaires (recalculé quand on change l’année). */
-function computeSeasonState(geom, year) {
-  var d = seasonDatesForYear(year);
+/** État saisonnier Δ + couches auxiliaires (recalculé année / plages). */
+function computeSeasonState(geom, year, seasonMd) {
+  var d = seasonDatesForYear(year, seasonMd);
   var s2Hi = s2MedianComposite(geom, d.finHiverDeb, d.finHiverFinExcl);
   var s2Act = s2MedianComposite(geom, d.printempsDeb, d.printempsFinExcl);
   var idxHi = s2AgronomicIndices(s2Hi.med);
@@ -84,7 +95,7 @@ var currentSeasonState = null;
 var PALETTE_DELTA = ['#a50026', '#f46d43', '#fee08b', '#a6d96a', '#1a9850'];
 
 /**
- * Δ en RGB ; `probMaskOptional` (image binaire EE) intersecte le masque (ex. P(arbre) actuelle ≥ seuil).
+ * Δ en RGB ; `probMaskOptional` intersecte le masque (somme DW bois/actuelle ≥ seuil).
  */
 function deltaRgbSaturateExtents(singleBand, vmin, vmax, probMaskOptional) {
   var v = ee.Image(singleBand).float();
@@ -102,7 +113,7 @@ function deltaRgbSaturateExtents(singleBand, vmin, vmax, probMaskOptional) {
   });
 }
 
-/** Masque Δ DW : seuil lu en **% prob. arbres printemps** (0–100) ; interne EE = /100 pour comparer à `dwAct`. */
+/** Masque Δ DW : seuil lu en **% somme prob. printemps** (0–100) ; interne EE = /100 pour comparer à `dwAct`. */
 function buildRgbForDelta(ent, mn, mx, dwTreeProbMinPct) {
   var maskDw = null;
   if (ent.id === 'dw' && currentSeasonState) {
@@ -188,11 +199,18 @@ function s2AgronomicIndices(med) {
   return ee.Image.cat([ndvi, evi, savi, osavi, msavi2, gndvi, ndmi, ndre, ndwiMcf, ciGreen]).float();
 }
 
+function dwWoodProbImage(im) {
+  return im.select('trees')
+    .add(im.select('shrub_and_scrub'))
+    .add(im.select('flooded_vegetation'))
+    .rename('tree_prob');
+}
+
 function dwTreesMeanBetween(geom, deb, fin) {
   return ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
     .filterBounds(geom)
     .filterDate(deb, fin)
-    .select('trees')
+    .map(dwWoodProbImage)
     .mean()
     .clip(geom)
     .rename('tree_prob');
@@ -306,7 +324,7 @@ nameS2.forEach(function (key) {
 });
 legendEntries.push({
   id: 'dw',
-  label: 'Δ DW P(arbres) — pts de % (posterior modèle)',
+  label: 'Δ DW P(arbres, arbustif, vég. inondée) — pts de % (posterior modèle)',
   image: null,
   vis: visDelta({ min: -15, max: 28 }),
   defaultVis: { min: -15, max: 28 },
@@ -329,14 +347,14 @@ legendEntries.push({
   opacity: 0.92
 });
 
-currentSeasonState = computeSeasonState(roi, ANNEE_DEFAUT);
+currentSeasonState = computeSeasonState(roi, ANNEE_DEFAUT, null);
 bindLegendImages(currentSeasonState);
 
 // ═══ Carte : couches Δ en premier (contrôlées par le panneau) ═════════════════
 Map.centerObject(roi, 13);
 
-/** Masque carte : seuil minimal sur **% prob. arbres** (fenêtre printemps), 0 à 80 %. */
-var DW_SPRING_PROBA_MIN_PCENT = 12;
+/** Masque carte : seuil minimal sur **% somme prob. DW** (fenêtre printemps), 0 à 80 %. */
+var DW_SPRING_PROBA_MIN_PCENT = 60;
 var sliderDwTreeProb = ui.Slider({
   min: 0,
   max: 80,
@@ -352,6 +370,36 @@ var selectYear = ui.Select({
   value: String(ANNEE_DEFAUT),
   style: { stretch: 'horizontal' }
 });
+
+var tbFinHiverDeb = ui.Textbox({
+  placeholder: DATE_FIN_HIVER_DEB_DEF,
+  value: DATE_FIN_HIVER_DEB_DEF,
+  style: { stretch: 'horizontal' }
+});
+var tbFinHiverFinExcl = ui.Textbox({
+  placeholder: DATE_FIN_HIVER_FIN_EXCL_DEF,
+  value: DATE_FIN_HIVER_FIN_EXCL_DEF,
+  style: { stretch: 'horizontal' }
+});
+var tbPrintempsDeb = ui.Textbox({
+  placeholder: DATE_PRINTEMPS_DEB_DEF,
+  value: DATE_PRINTEMPS_DEB_DEF,
+  style: { stretch: 'horizontal' }
+});
+var tbPrintempsFinExcl = ui.Textbox({
+  placeholder: DATE_PRINTEMPS_FIN_EXCL_DEF,
+  value: DATE_PRINTEMPS_FIN_EXCL_DEF,
+  style: { stretch: 'horizontal' }
+});
+
+function seasonMdFromTextboxes() {
+  return {
+    finHiverDeb: tbFinHiverDeb.getValue().trim() || DATE_FIN_HIVER_DEB_DEF,
+    finHiverFinExcl: tbFinHiverFinExcl.getValue().trim() || DATE_FIN_HIVER_FIN_EXCL_DEF,
+    printempsDeb: tbPrintempsDeb.getValue().trim() || DATE_PRINTEMPS_DEB_DEF,
+    printempsFinExcl: tbPrintempsFinExcl.getValue().trim() || DATE_PRINTEMPS_FIN_EXCL_DEF
+  };
+}
 
 function redrawAllDeltaLayers() {
   legendEntries.forEach(function (e) {
@@ -475,10 +523,22 @@ var btnReset = ui.Button('Réinit. défaut', function () {
 
 var legendPanel = ui.Panel([
   ui.Label('Légende Δ (ajuster stretch)', { fontWeight: 'bold' }),
-  ui.Label('Année — mêmes fenêtres calendaires (mars/avril) pour comparer les années.', {
-    fontSize: '11px'
-  }),
+  ui.Label(
+    'Année + plages MM-JJ (combinées à l’année ci‑dessus). Fins « excl. » = jour EE exclus (comme avant).',
+    { fontSize: '11px' }
+  ),
   selectYear,
+  ui.Label('Fin hiver — début (MM-JJ)', { fontSize: '11px' }),
+  tbFinHiverDeb,
+  ui.Label('Fin hiver — fin excl. (MM-JJ)', { fontSize: '11px' }),
+  tbFinHiverFinExcl,
+  ui.Label('Printemps — début (MM-JJ)', { fontSize: '11px' }),
+  tbPrintempsDeb,
+  ui.Label('Printemps — fin excl. (MM-JJ)', { fontSize: '11px' }),
+  tbPrintempsFinExcl,
+  ui.Button('Appliquer les plages', function () {
+    reloadSeasonFromUi();
+  }),
   ui.Label('Couleurs hors plage : saturées à rouge (min) ou à vert (max)', { fontSize: '11px' }),
   ui.Label('Couche Δ active', { fontSize: '11px' }),
   selectLayer,
@@ -492,12 +552,12 @@ var legendPanel = ui.Panel([
   ui.Label('Opacité'),
   sliderOpacity,
   ui.Label(
-    'Seuil min prob. arbres printemps (% sur pixel, masque Δ DW)',
+    'Seuil min somme prob. DW printemps (% sur pixel, masque Δ)',
     { fontSize: '11px' }
   ),
   sliderDwTreeProb,
   btnReset
-], ui.Panel.Layout.flow('vertical'), { position: 'bottom-left', width: '320px' });
+], ui.Panel.Layout.flow('vertical'), { position: 'bottom-left', width: '360px' });
 
 Map.add(legendPanel);
 
@@ -552,12 +612,16 @@ function refreshAuxiliaryLayers(state) {
   layerLsAbs.setVisParams({ min: 0.1, max: 0.82, palette: woodPal });
 }
 
-selectYear.onChange(function (yearStr) {
-  var y = parseInt(yearStr, 10);
-  currentSeasonState = computeSeasonState(roi, y);
+function reloadSeasonFromUi() {
+  var y = parseInt(selectYear.getValue(), 10);
+  currentSeasonState = computeSeasonState(roi, y, seasonMdFromTextboxes());
   bindLegendImages(currentSeasonState);
   redrawAllDeltaLayers();
   refreshAuxiliaryLayers(currentSeasonState);
+}
+
+selectYear.onChange(function () {
+  reloadSeasonFromUi();
 });
 
 Map.addLayer(ign.mnt,
@@ -603,7 +667,7 @@ printMeanStd(
   currentSeasonState.dDw.multiply(100).rename('DW_delta_pp'),
   roi,
   10,
-  'Δ DW P(arbres) — points de % (pp)'
+  'Δ DW P(arbres, arbustif, vég. inondée) — points de % (pp)'
 );
 printMeanStd(currentSeasonState.dS1, roi, 10, 'Δ S1 ratio');
 printMeanStd(currentSeasonState.dLs, roi, 30, 'Δ Landsat NDVI');

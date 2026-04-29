@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Forêt multicapteurs Δ — Mapbox × Earth Engine</title>
+  </head>
+  <body>
+    <div id="hint" class="hint" hidden></div>
+    <aside id="panel">
+      <h1>Densité forêt Δ</h1>
+      <p class="muted">Calques EE via API locale (<code>/api/map</code>). Script de réf. :</p>
+      <p><a href="/reference/densite_foret_multicapteurs_gee.js" target="_blank" rel="noreferrer">reference/densite_foret_multicapteurs_gee.js</a></p>
+      <label>Année <select id="year"></select></label>
+      <label>Δ actif <select id="deltaLayer"></select></label>
+      <label>Min Δ <input type="number" id="vmin" step="any" /></label>
+      <label>Max Δ <input type="number" id="vmax" step="any" /></label>
+      <label>Seuil DW somme prob. arbres+arbustif+vég.&nbsp;inond. (% printemps)
+        <input type="number" id="dwMin" step="1" min="0" max="80" />
+      </label>
+      <label>Opacité Δ <input type="range" id="opacityDelta" min="0" max="1" step="0.02" /></label>
+      <button type="button" id="resetDelta">Réinit. défaut (couche active)</button>
+      <hr />
+      <p class="muted">Couches auxiliaires (IGN, S2 abs., …)</p>
+      <div id="auxToggles"></div>
+      <p id="meta" class="muted small"></p>
+    </aside>
+    <div class="main-wrap">
+      <div id="map"></div>
+      <section id="timeline" class="timeline" aria-label="Delta par semaine ISO">
+        <div class="timeline-bar">
+          <span class="timeline-title">Δ semaine ISO</span>
+          <span class="muted small timeline-hint" id="timelineHint"></span>
+        </div>
+        <div class="timeline-carousel" id="timelineTrack" role="list"></div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

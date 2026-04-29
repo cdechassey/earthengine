@@ -1,0 +1,17 @@
+# Dev local — ne pas utiliser en prod.
+
+# OAuth EE (serveur Python) : jeton OAuth utilisateur suffit en général sans clé navigateur.
+EE_PROJECT_ID=gen-lang-client-0171813557
+
+# Clé API (optionnel) : seulement avec EE_APPLY_CLOUD_API_KEY=1 ET clé avec « Earth Engine API » en GCP.
+# GOOGLE_CLOUD_API_KEY=
+# EE_APPLY_CLOUD_API_KEY=
+
+PYTHON_EE_URL=http://127.0.0.1:3050
+
+# Zone d’étude = même point / buffer que densite_foret_multicapteurs_gee.js (POINT_GPS_WGS84, buffer 2000 m).
+EE_LON=2.7907361870012926
+EE_LAT=49.20642222349894
+EE_BUFFER_M=2000
+
+PORT=3040

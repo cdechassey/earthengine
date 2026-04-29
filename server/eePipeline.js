@@ -3,6 +3,7 @@
  * Si tu modifies les couches / période / zone dans ce fichier GEE, mets ce module à jour en parallèle.
  */
 const { ee } = require('./eeAuth');
+const { dwWoodProbMeanWindow } = require('./dynamicWorldWood');
 
 const T0 = '2025-01-01';
 const T1 = '2027-01-01';
@@ -47,14 +48,6 @@ function s2MedianNdviEvi(geom) {
     .multiply(2.5)
     .rename('EVI');
   return { rgb: med, ndvi: ndvi, evi: evi };
-}
-
-function dwTreeProbMean(geom) {
-  var dw = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
-    .filterBounds(geom)
-    .filterDate(T0, T1)
-    .select('trees');
-  return dw.mean().clip(geom).rename('tree_prob');
 }
 
 function s1MedianVhvV(geom) {
@@ -133,7 +126,7 @@ async function buildMapSession() {
   const woodPal = ['f7f7f7', 'd9f0d1', '7fbc41', '2d731d', '#0d3d0d'];
 
   const s2 = s2MedianNdviEvi(roi);
-  const dwTrees = dwTreeProbMean(roi);
+  const dwTrees = dwWoodProbMeanWindow(roi, T0, T1);
   const s1 = s1MedianVhvV(roi);
   const lsNdvi = landsatNdviMedian(roi);
   const ign = ignRgeAlti(roi);
@@ -143,7 +136,7 @@ async function buildMapSession() {
     { id: 's2-ndvi', name: '1 — NDVI médian S2 (2025–2026)', eeObject: s2.ndvi, vis: { min: 0.1, max: 0.88, palette: woodPal }, opacity: 0.92, visible: true },
     { id: 's2-evi', name: '2 — EVI médian S2 (2025–2026)', eeObject: s2.evi, vis: { min: 0, max: 0.85, palette: ['#5c4033', '#a3d95c', '#1a5c1a'] }, opacity: 0.88, visible: false },
     { id: 's2-rgb', name: 'RGB S2 médian', eeObject: s2.rgb, vis: { bands: ['B4', 'B3', 'B2'], min: 0, max: 2800 }, opacity: 1, visible: false },
-    { id: 'dw-trees', name: '3 — Dynamic World P(arbre), moy. 2025–2026 (10 m)', eeObject: dwTrees, vis: { min: 0.05, max: 0.85, palette: ['#fdf7e7', '#5b8f22', '#1d3d10'] }, opacity: 0.88, visible: true },
+    { id: 'dw-trees', name: '3 — Dynamic World P(arbres, arbustif, vég. inondée), moy. 2025–2026 (10 m)', eeObject: dwTrees, vis: { min: 0.05, max: 0.85, palette: ['#fdf7e7', '#5b8f22', '#1d3d10'] }, opacity: 0.88, visible: true },
     { id: 's1-ratio', name: '4 — S1 VH/VV médian (proxy structure radar, 2025–2026)', eeObject: s1.ratio, vis: { min: 0.05, max: 0.6, palette: ['#2c1810', '#c2a068', '#4a90d9'] }, opacity: 0.82, visible: false },
     { id: 'ls-ndvi', name: '5 — NDVI médian Landsat 8/9 (2025–2026)', eeObject: lsNdvi, vis: { min: 0.1, max: 0.85, palette: woodPal }, opacity: 0.85, visible: false },
     { id: 'ign-mnt', name: '6 — IGN RGE ALTI MNT 1 m', eeObject: ign.mnt, vis: { min: 60, max: 220, palette: ['#2d5016', '#5a8a3a', '#c4c4a8', '#a89f91'] }, opacity: 0.9, visible: true },
