@@ -91,16 +91,16 @@ Scripts racine `package.json` : `npm run map:django`, `npm run dev:django` (Dj
 
 ### Docker avec HMR (Vite + Django live)
 
-Stack **sans Nginx** (fichier [docker-compose.dev.yml](docker-compose.dev.yml)) : code `py_map` + `backend` montés en volumes, Django en `runserver` (auto-reload), service **Node** pour `vite --host` avec proxy `/api` → Django.
+Le service **`vite`** (profil Compose **`dev`**, port **8080**) est défini dans [docker-compose.yml](docker-compose.yml). Le fichier [docker.hmr.env](docker.hmr.env) active **`COMPOSE_PROFILES=dev`**, **`DJANGO_USE_RUNSERVER=1`** et **`DJANGO_DEBUG=1`** (aucun second fichier compose). Ne pas activer en parallèle le profil **`prod`** (nginx) : même port hôte **8080**.
 
 ```bash
 npm run dev:docker
-# équivalent : docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# équivalent : docker compose --env-file docker.hmr.env up --build
 ```
 
-Ouvrir **http://localhost:5173** (HMR actif). Nginx du compose principal est désactivé sauf si tu ajoutes `--profile prod`.
+Ouvrir **http://localhost:8080** (HMR actif). Le profil **`prod`** (nginx + bundle statique) utilise le même port hôte : ne pas lancer les deux profils en même temps.
 
-Pour la prod statique (sans HMR), utiliser uniquement `docker compose up` comme ci-dessous.
+Pour la prod statique (sans HMR), le fichier [.env.docker.example](.env.docker.example) fixe **`COMPOSE_PROFILES=prod`** puis **`docker compose up`** (ou **`npm run docker:up`**) — voir ci-dessous.
 
 ### Mode legacy (FastAPI + Express)
 
@@ -122,16 +122,16 @@ Exemple (HTTP sur le port **8080** par défaut) :
 cp .env.docker.example .env
 # Éditer .env : EE_PROJECT_ID, secrets, etc.
 npm run docker:ee-sync   # copie ~/.config/earthengine/credentials → .docker-ee-credentials/
-docker compose up --build
+docker compose up --build   # nécessite COMPOSE_PROFILES=prod dans .env (défaut .env.docker.example)
 ```
 
-(`npm run docker:up` enchaîne sync + `docker compose up --build`.)
+(`npm run docker:up` enchaîne sync + **`COMPOSE_PROFILES=prod docker compose up --build`**.)
 
-**Front sur le port 8080** : nginx sert le bundle **Vite compilé dans l’image** (`Dockerfile.nginx`). **Pas de HMR** : toute modification de `mapbox-vite/` exige une **reconstruction** (`docker compose up --build` ou `docker compose build nginx`) pour mettre à jour la carte. Pour travailler le front en **rechargement automatique** (y compris `index.html`), utiliser **`npm run dev:docker`** puis **http://localhost:5173** (service Vite du [docker-compose.dev.yml](docker-compose.dev.yml), polling activable via `VITE_WATCH_POLLING` / `CHOKIDAR_USEPOLLING`).
+**Front sur le port 8080** : en **prod** (profil **`prod`**, nginx), le bundle **Vite compilé** dans l’image (`Dockerfile.nginx`). **Pas de HMR** : toute modification de `mapbox-vite/` exige une **reconstruction** (`docker compose build nginx` puis `docker compose up`). Pour le **HMR**, **`npm run dev:docker`** : Vite sur **http://localhost:8080** (profil **`dev`**) ; polling : `VITE_WATCH_POLLING` / `CHOKIDAR_USEPOLLING`.
 
-Services : `db` (PostgreSQL), `redis`, `django`, `nginx`. Variable `EE_TILE_CACHE_DIR=/var/cache/ee-tiles` avec volume `ee_tile_cache`. Le volume OAuth est en **lecture-écriture** pour permettre le rafraîchissement du jeton.
+Services : `db` (PostgreSQL), `redis`, `django`, puis selon le profil : **`nginx`** (**`prod`**, bundle statique) ou **`vite`** (**`dev`**, HMR). Variable `EE_TILE_CACHE_DIR=/var/cache/ee-tiles` avec volume `ee_tile_cache`, volume npm `mapbox_vite_node_modules` pour Vite. Le volume OAuth est en **lecture-écriture** pour permettre le rafraîchissement du jeton.
 
-**Rechargement du code Django sans rebuild** : le compose monte **`./py_map`** et **`./backend`** sur le conteneur. Avec **`GUNICORN_RELOAD=1`** dans `.env` (décommenter dans [.env.docker.example](.env.docker.example)), Gunicorn démarre avec **`--reload --reload-engine poll`** (adapté à Docker Desktop / volumes). Sans cette variable, comportement prod inchangé (3 workers, pas de reload). Le mode **`docker-compose.dev.yml`** continue d’utiliser `manage.py runserver` (autoreload intégré).
+**Rechargement du code Django sans rebuild** : le compose monte **`./py_map`** et **`./backend`**. Avec **`GUNICORN_RELOAD=1`** dans `.env` (décommenter dans [.env.docker.example](.env.docker.example)), Gunicorn démarre avec **`--reload`** (profil **prod**). Le mode HMR **`docker.hmr.env`** / **`npm run dev:docker`** utilise **`manage.py runserver`** (`DJANGO_USE_RUNSERVER=1`).
 
 Le service `django` charge **`env_file`** (optionnels) : `.env` à la racine puis `mapbox-vite/.env`. Tu peux donc laisser `EE_PROJECT_ID` uniquement dans `mapbox-vite/.env` comme en dev Vite ; éviter de redéfinir la même clé dans le bloc `environment` du compose avec une interpolation vide, ce qui l’écrasait auparavant.
 
@@ -153,7 +153,7 @@ Référence des variables : [env.template](env.template), [mapbox-vite/env.tem
 | GET | `/api/auth/whoami` | Vérif session ; `401` si anonyme |
 | POST | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout` | Comptes + session |
 | GET/PATCH | `/api/me/map-state` | JSON d’état carte utilisateur (auth requise) |
-| POST | `/api/map/lidar-paths/detect` | Détection de **bandes lisses longues** (pistes) dans du LiDAR HD **très texturé** : σ local vs **médiane** du voisinage, contraste multi-échelle, **intégration directionnelle** (segments longs toute orientation), Frangi si mosaïque ≤ ~900 kpx. Corps : `{ west, south, east, north, zoom?, layer?, texture_window?, context_window?, path_score_percentile?, directional_line_half_px?, directional_angles?, min_major_axis_px?, use_frangi?, simplify_m? }`. Clé optionnelle : `IGN_GEOPF_API_KEY` / `VITE_IGN_GEOPF_API_KEY`. Limite : `LIDAR_PATH_MAX_TILES`. |
+| POST | `/api/map/lidar-paths/detect` | **DeepTrail** (U-Net) sur mosaïque LiDAR HD IGN (WMTS). Corps : `{ west, south, east, north, zoom?, layer?, simplify_m?, ndtm_radius_m?, prob_threshold?, min_cc_pixels? }`. Runtime **ONNX** ou **Keras** selon `DEEPTRAIL_*` (voir `env.template`). Clé optionnelle : `IGN_GEOPF_API_KEY` / `VITE_IGN_GEOPF_API_KEY`. Limite : `LIDAR_PATH_MAX_TILES`. |
 
 OpenAPI (Swagger) Django Ninja : **`/api/docs`**.
 

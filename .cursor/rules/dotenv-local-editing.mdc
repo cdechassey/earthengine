@@ -1,0 +1,21 @@
+---
+description: Édition des fichiers .env locaux — valeurs autorisées, noms de variables intouchables
+globs: "**/.env"
+alwaysApply: false
+---
+
+# Fichiers `.env` (local)
+
+## Permission
+
+- Tu **peux modifier** les fichiers correspondant au glob (p.ex. `.env` à la racine, `mapbox-vite/.env`) lorsque c’est utile à la tâche (chemins, ports, flags de dev, etc.).
+
+## Contrainte sur les clés
+
+- **Ne pas modifier les clés** : conserve exactement les **noms de variables** (`MA_VARIABLE=`) déjà présents.
+- **Interdit sans demande explicite de l’utilisateur** : renommer une variable, en **supprimer** une existante, ou en **ajouter** de nouvelles.
+- Tu **peux** ajuster les **valeurs** à droite du `=`, les commenter sur la même ligne si le fichier le permet déjà ailleurs, ou les lignes de commentaire **non liées** à une clé — sans déplacer ni renommer les entrées `KEY=`.
+
+## Fichiers hors périmètre implicite
+
+- Les modèles (`env.template`, `*.example`) suivent les consignes du dépôt / de la tâche ; cette règle cible surtout les **`.env` secrets / machine**.

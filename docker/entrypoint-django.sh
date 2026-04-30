@@ -2,6 +2,11 @@
 set -e
 cd /app/backend
 python manage.py migrate --noinput
+
+if [ "${DJANGO_USE_RUNSERVER:-0}" = "1" ]; then
+  exec python manage.py runserver 0.0.0.0:8000
+fi
+
 python manage.py collectstatic --noinput
 
 # EE getInfo() / cartographie peut dépasser 30s : aligner avec nginx proxy_read_timeout (180s).

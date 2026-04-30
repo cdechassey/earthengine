@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Relance le stack dev : Express ~3040, FastAPI OAuth 3050, Vite ~5173
+# Relance le stack dev : Express ~3040, FastAPI OAuth 3050, Vite ~8080 (HMR)
 # (« npm run dev » utilise ./.venv pour map:oauth, cf. package.json.)
 #
 # Usage :
@@ -15,7 +15,7 @@ set -a
 [[ -f .env ]] && . ./.env
 set +a
 
-PORTS="${DEV_PORTS:-3040,3050,5173}"
+PORTS="${DEV_PORTS:-3040,3050,8080}"
 echo "Libération des ports (${PORTS})…"
 lsof -ti:"${PORTS}" 2>/dev/null | xargs kill -9 2>/dev/null || true
 sleep 1

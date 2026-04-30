@@ -29,6 +29,7 @@ const vminEl = document.getElementById('vmin');
 const vmaxEl = document.getElementById('vmax');
 const dwMinEl = document.getElementById('dwMin');
 const opacityDeltaEl = document.getElementById('opacityDelta');
+const loadDeltaOnStartupEl = document.getElementById('loadDeltaOnStartup');
 const resetBtn = document.getElementById('resetDelta');
 const auxTogglesEl = document.getElementById('auxToggles');
 const cadastreToggleEl = document.getElementById('cadastreToggle');
@@ -47,6 +48,25 @@ const ignLidarLegMidEl = document.getElementById('ignLidarLegMid');
 const ignLidarLegendPresetEl = document.getElementById('ignLidarLegendPreset');
 const ignLidarLegendResetEl = document.getElementById('ignLidarLegendReset');
 const metaEl = document.getElementById('meta');
+
+const LOAD_DELTA_ON_STARTUP_KEY = 'earthengine.mapbox.loadDeltaOnStartup';
+
+function readLoadDeltaOnStartupPref() {
+  try {
+    return localStorage.getItem(LOAD_DELTA_ON_STARTUP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function persistLoadDeltaOnStartupPref(on) {
+  try {
+    localStorage.setItem(LOAD_DELTA_ON_STARTUP_KEY, on ? '1' : '0');
+  } catch {
+    /* */
+  }
+}
+
 const accountStatusEl = document.getElementById('accountStatus');
 const accountLogoutEl = document.getElementById('accountLogout');
 const accountSwitchEl = document.getElementById('accountSwitchUser');
@@ -97,6 +117,11 @@ let timelineLoadedYears = /** @type {Set<number>} */ (new Set());
 
 let timelineInjectInFlight = false;
 
+/**
+ * Frise Δ : false tant que `rebuildTimeline` n’a pas tourné pour cette session
+ * (démarrage sans chargement Δ au boot — pas d’appel API timeline avant l’analyse).
+ */
+let timelineBuiltForDeltaSession = false;
 
 /** Debounce fusion des tuiles consécutives à miniature identique. */
 let timelineMergeTid = 0;
@@ -880,98 +905,38 @@ async function fetchApi(path, q = {}) {
   return r.json();
 }
 
-const IGN_LIDAR_PATH_DETECT_STORAGE_KEY = 'earthengine.mapbox.ignLidarPathDetect.v1';
+const IGN_LIDAR_PATH_DETECT_STORAGE_KEY = 'earthengine.mapbox.ignLidarPathDetect.v3';
 
 function ignLidarPathDetectDefaults() {
   return {
-    engine: 'classic',
-    layer: '',
-    texture_window: 5,
-    context_window: 33,
-    path_score_percentile: 72,
-    directional_line_half_px: '',
-    directional_angles: 18,
-    min_major_axis_px: 32,
-    simplify_m: 1.2,
-    use_frangi: true,
     show_overlay: true,
-    deeptrail_ndtm_radius_m: 6,
-    deeptrail_prob_threshold: 50,
-    deeptrail_min_cc_pixels: 50,
+    ndtm_radius_m: 6,
+    prob_threshold: 50,
+    min_cc_pixels: 50,
   };
-}
-
-function oddClampInt(n, min, max) {
-  let v = Math.round(Number(n));
-  if (!Number.isFinite(v)) v = min;
-  v = Math.max(min, Math.min(max, v));
-  if (v % 2 === 0) {
-    if (v + 1 <= max) v += 1;
-    else v -= 1;
-  }
-  return v;
 }
 
 function domToIgnLidarPathDetectCfg() {
   const d = ignLidarPathDetectDefaults();
   const g = (id) => document.getElementById(id);
-  const lyr = g('ignPathLayer');
-  const layer = lyr instanceof HTMLSelectElement ? lyr.value.trim() : '';
-  const tw = g('ignPathTexWin');
-  const ctx = g('ignPathCtxWin');
-  const score = g('ignPathScorePct');
-  const dh = g('ignPathDirHalf');
-  const ang = g('ignPathDirAngles');
-  const maj = g('ignPathMinMajor');
-  const sim = g('ignPathSimplifyM');
-  const fr = g('ignPathUseFrangi');
+  const nd = g('ignPathNdtmRadiusM');
+  const pt = g('ignPathProbThr');
+  const mc = g('ignPathMinCc');
   const ov = g('ignPathShowOverlay');
-  const eng = g('ignPathEngine');
-  const dtr = g('ignPathDeeptrailRadiusM');
-  const dtt = g('ignPathDeeptrailProbThr');
-  const dtc = g('ignPathDeeptrailMinCc');
-  let engine = 'classic';
-  if (eng instanceof HTMLSelectElement && (eng.value === 'deeptrail' || eng.value === 'classic'))
-    engine = eng.value;
   return {
-    engine,
-    layer: layer === 'mnt' || layer === 'mnh' || layer === 'mns' ? layer : '',
-    texture_window:
-      tw instanceof HTMLInputElement ? oddClampInt(tw.value, 3, 21) : d.texture_window,
-    context_window:
-      ctx instanceof HTMLInputElement ? oddClampInt(ctx.value, 15, 61) : d.context_window,
-    path_score_percentile:
-      score instanceof HTMLInputElement
-        ? Math.max(50, Math.min(99.5, Number(score.value) || d.path_score_percentile))
-        : d.path_score_percentile,
-    directional_line_half_px:
-      dh instanceof HTMLInputElement ? String(dh.value || '').trim() : '',
-    directional_angles:
-      ang instanceof HTMLInputElement
-        ? Math.max(6, Math.min(36, parseInt(ang.value, 10) || d.directional_angles))
-        : d.directional_angles,
-    min_major_axis_px:
-      maj instanceof HTMLInputElement
-        ? Math.max(8, Math.min(200, Number(maj.value) || d.min_major_axis_px))
-        : d.min_major_axis_px,
-    simplify_m:
-      sim instanceof HTMLInputElement
-        ? Math.max(0.2, Math.min(10, Number(sim.value) || d.simplify_m))
-        : d.simplify_m,
-    use_frangi: fr instanceof HTMLInputElement ? fr.checked : d.use_frangi,
     show_overlay: ov instanceof HTMLInputElement ? ov.checked : d.show_overlay,
-    deeptrail_ndtm_radius_m:
-      dtr instanceof HTMLInputElement
-        ? Math.max(1, Math.min(40, Number(dtr.value) || d.deeptrail_ndtm_radius_m))
-        : d.deeptrail_ndtm_radius_m,
-    deeptrail_prob_threshold:
-      dtt instanceof HTMLInputElement
-        ? Math.max(5, Math.min(95, parseInt(dtt.value, 10) || d.deeptrail_prob_threshold))
-        : d.deeptrail_prob_threshold,
-    deeptrail_min_cc_pixels:
-      dtc instanceof HTMLInputElement
-        ? Math.max(0, Math.min(500, parseInt(dtc.value, 10) || d.deeptrail_min_cc_pixels))
-        : d.deeptrail_min_cc_pixels,
+    ndtm_radius_m:
+      nd instanceof HTMLInputElement
+        ? Math.max(1, Math.min(40, Number(nd.value) || d.ndtm_radius_m))
+        : d.ndtm_radius_m,
+    prob_threshold:
+      pt instanceof HTMLInputElement
+        ? Math.max(5, Math.min(95, parseInt(pt.value, 10) || d.prob_threshold))
+        : d.prob_threshold,
+    min_cc_pixels:
+      mc instanceof HTMLInputElement
+        ? Math.max(0, Math.min(500, parseInt(mc.value, 10) || d.min_cc_pixels))
+        : d.min_cc_pixels,
   };
 }
 
@@ -991,77 +956,57 @@ function loadIgnLidarPathDetectCfg() {
     const raw = localStorage.getItem(IGN_LIDAR_PATH_DETECT_STORAGE_KEY);
     if (!raw) return ignLidarPathDetectDefaults();
     const j = JSON.parse(raw);
-    return { ...ignLidarPathDetectDefaults(), ...j };
+    const merged = { ...ignLidarPathDetectDefaults(), ...j };
+    if (merged.ndtm_radius_m === undefined && typeof j.deeptrail_ndtm_radius_m === 'number')
+      merged.ndtm_radius_m = j.deeptrail_ndtm_radius_m;
+    if (merged.prob_threshold === undefined && typeof j.deeptrail_prob_threshold === 'number')
+      merged.prob_threshold = j.deeptrail_prob_threshold;
+    if (merged.min_cc_pixels === undefined && typeof j.deeptrail_min_cc_pixels === 'number')
+      merged.min_cc_pixels = j.deeptrail_min_cc_pixels;
+    return merged;
   } catch {
     return ignLidarPathDetectDefaults();
   }
 }
 
 function applyIgnLidarPathDetectCfgToDom(cfg) {
+  const raw = /** @type {Record<string, unknown>} */ (cfg || {});
+  const migrated = { ...raw };
+  if (migrated.ndtm_radius_m === undefined && typeof raw.deeptrail_ndtm_radius_m === 'number')
+    migrated.ndtm_radius_m = raw.deeptrail_ndtm_radius_m;
+  if (migrated.prob_threshold === undefined && typeof raw.deeptrail_prob_threshold === 'number')
+    migrated.prob_threshold = raw.deeptrail_prob_threshold;
+  if (migrated.min_cc_pixels === undefined && typeof raw.deeptrail_min_cc_pixels === 'number')
+    migrated.min_cc_pixels = raw.deeptrail_min_cc_pixels;
   const d = ignLidarPathDetectDefaults();
-  const m = Object.assign({}, d, cfg);
+  const m = Object.assign({}, d, migrated);
   const set = (id, val) => {
     const el = document.getElementById(id);
     if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
       el.value = String(val);
   };
-  const lyr = m.layer === 'mnt' || m.layer === 'mnh' || m.layer === 'mns' ? m.layer : '';
-  const elLyr = document.getElementById('ignPathLayer');
-  if (elLyr instanceof HTMLSelectElement) elLyr.value = lyr;
-  const elEng = document.getElementById('ignPathEngine');
-  if (elEng instanceof HTMLSelectElement)
-    elEng.value = m.engine === 'deeptrail' ? 'deeptrail' : 'classic';
-  set('ignPathTexWin', m.texture_window);
-  set('ignPathCtxWin', m.context_window);
-  set('ignPathScorePct', m.path_score_percentile);
-  const dhEl = document.getElementById('ignPathDirHalf');
-  if (dhEl instanceof HTMLInputElement) {
-    const v = m.directional_line_half_px;
-    dhEl.value = v === '' || v === undefined || v === null ? '' : String(v);
-  }
-  set('ignPathDirAngles', m.directional_angles);
-  set('ignPathMinMajor', m.min_major_axis_px);
-  set('ignPathSimplifyM', m.simplify_m);
-  const fr = document.getElementById('ignPathUseFrangi');
-  if (fr instanceof HTMLInputElement) fr.checked = !!m.use_frangi;
+  set('ignPathNdtmRadiusM', m.ndtm_radius_m);
+  set('ignPathProbThr', m.prob_threshold);
+  set('ignPathMinCc', m.min_cc_pixels);
   const ov = document.getElementById('ignPathShowOverlay');
   if (ov instanceof HTMLInputElement)
     ov.checked = m.show_overlay !== undefined ? !!m.show_overlay : true;
-  set('ignPathDeeptrailRadiusM', m.deeptrail_ndtm_radius_m);
-  set('ignPathDeeptrailProbThr', m.deeptrail_prob_threshold);
-  set('ignPathDeeptrailMinCc', m.deeptrail_min_cc_pixels);
 }
 
-function resolveIgnPathLayerFromDom() {
-  const sel = document.getElementById('ignPathLayer');
-  const mode = sel instanceof HTMLSelectElement ? sel.value.trim() : '';
-  if (mode === 'mnt' || mode === 'mnh' || mode === 'mns') return mode;
+/** Couche WMTS LiDAR HD pour la détection : même logique que la carte (`VITE_IGN_LIDAR_HD_LAYER`, défaut mnt). */
+function ignLidarHdLayerKeyForDetect() {
   const rawLy = String(import.meta.env.VITE_IGN_LIDAR_HD_LAYER || 'mnt').trim().toLowerCase();
   return rawLy === 'mnh' || rawLy === 'mns' ? rawLy : 'mnt';
 }
 
-/** Champs pour POST `/api/map/lidar-paths/detect`. */
+/** Corps JSON DeepTrail : uniquement les 3 réglages exposés dans le panneau. */
 function domToIgnLidarPathDetectBodyApi() {
   const c = domToIgnLidarPathDetectCfg();
-  const body = {
-    engine: c.engine === 'deeptrail' ? 'deeptrail' : 'classic',
-    texture_window: c.texture_window,
-    context_window: c.context_window,
-    path_score_percentile: c.path_score_percentile,
-    directional_angles: c.directional_angles,
-    min_major_axis_px: c.min_major_axis_px,
-    simplify_m: c.simplify_m,
-    use_frangi: c.use_frangi,
-    deeptrail_ndtm_radius_m: c.deeptrail_ndtm_radius_m,
-    deeptrail_prob_threshold: c.deeptrail_prob_threshold,
-    deeptrail_min_cc_pixels: c.deeptrail_min_cc_pixels,
+  return {
+    ndtm_radius_m: c.ndtm_radius_m,
+    prob_threshold: c.prob_threshold,
+    min_cc_pixels: c.min_cc_pixels,
   };
-  const dh = String(c.directional_line_half_px || '').trim();
-  if (dh !== '' && dh.toLowerCase() !== 'auto') {
-    const n = parseInt(dh, 10);
-    if (Number.isFinite(n)) body.directional_line_half_px = Math.max(4, Math.min(32, n));
-  }
-  return body;
 }
 
 let _ignPathDetPersistT = 0;
@@ -1088,21 +1033,7 @@ function wireIgnLidarPathDetectUi() {
     schedulePersistIgnLidarPathDetect();
     syncIgnLidarPathsLayerVisibility();
   };
-  for (const id of [
-    'ignPathEngine',
-    'ignPathLayer',
-    'ignPathTexWin',
-    'ignPathCtxWin',
-    'ignPathScorePct',
-    'ignPathDirHalf',
-    'ignPathDirAngles',
-    'ignPathMinMajor',
-    'ignPathSimplifyM',
-    'ignPathUseFrangi',
-    'ignPathDeeptrailRadiusM',
-    'ignPathDeeptrailProbThr',
-    'ignPathDeeptrailMinCc',
-  ]) {
+  for (const id of ['ignPathNdtmRadiusM', 'ignPathProbThr', 'ignPathMinCc']) {
     document.getElementById(id)?.addEventListener('input', onCh);
     document.getElementById(id)?.addEventListener('change', onCh);
   }
@@ -1871,20 +1802,20 @@ function ignLidarPathsInsertBefore() {
   return ignLidarHdInsertBeforeDelta();
 }
 
-/** POST async Django : mosaïque WMTS LiDAR HD + détection linéaires (voir py_map/lidar_path_detect.py). */
+/** POST async Django : mosaïque WMTS LiDAR HD + DeepTrail (voir py_map/deeptrail_lidar_hd.py). */
 async function runIgnLidarPathDetection() {
   if (!map) return;
   const b = map.getBounds();
   const zb = Math.round(map.getZoom());
   const z = Math.min(18, Math.max(14, zb));
-  const layer = resolveIgnPathLayerFromDom();
   const body = {
     west: b.getWest(),
     south: b.getSouth(),
     east: b.getEast(),
     north: b.getNorth(),
     zoom: z,
-    layer,
+    layer: ignLidarHdLayerKeyForDetect(),
+    simplify_m: 1.2,
     ...domToIgnLidarPathDetectBodyApi(),
   };
   const btn = document.getElementById('ignLidarDetectPaths');
@@ -2139,6 +2070,8 @@ function removeDelta() {
  * @param {{ isoWeek?: number | null }} [opt]
  */
 async function refreshDelta(y, layerId, opt = {}) {
+  await ensureDeltaAnalysisTimeline();
+  if (!map) return;
   const vmin = vminEl.value;
   const vmax = vmaxEl.value;
   const dwMin = dwMinEl.value;
@@ -2528,6 +2461,30 @@ function setTimelineHint(cfgMini) {
       `Semaines ISO ${lo} à ${hi} vs fin hiver (réf. script)`;
 }
 
+function showTimelineIdlePlaceholder() {
+  if (!timelineTrackEl) return;
+  timelineTrackEl.textContent = '';
+  clearWeekChronoReplacing();
+  timelineWeekWindows.clear();
+  timelineLoadedYears.clear();
+  thumbFetchCache.clear();
+  timelineUsesCoverage = false;
+  timelineBuiltForDeltaSession = false;
+  setTimelineHint({});
+  const p = document.createElement('p');
+  p.className = 'muted small timeline-idle-placeholder';
+  p.style.padding = '8px';
+  p.textContent =
+    'Frise Δ (semaines) : chargée avec l’analyse — « Recalculer les cartes », ou modifiez année, couche Δ ou Min–Max.';
+  timelineTrackEl.appendChild(p);
+}
+
+async function ensureDeltaAnalysisTimeline() {
+  if (!timelineTrackEl || !mapAppCfg) return;
+  if (timelineBuiltForDeltaSession) return;
+  await rebuildTimeline(mapAppCfg);
+}
+
 async function rebuildTimeline(cfg) {
   if (!timelineTrackEl) return;
   timelineTrackEl.textContent = '';
@@ -2783,6 +2740,8 @@ async function rebuildTimeline(cfg) {
     console.error(e);
     timelineTrackEl.innerHTML =
       '<p class="muted small" style="padding:8px">Frise semaines indisponible.</p>';
+  } finally {
+    timelineBuiltForDeltaSession = true;
   }
 }
 
@@ -3209,6 +3168,13 @@ async function boot() {
 
   opacityDeltaEl.value = String(first.opacity != null ? first.opacity : 0.92);
 
+  if (loadDeltaOnStartupEl instanceof HTMLInputElement)
+    loadDeltaOnStartupEl.checked = readLoadDeltaOnStartupPref();
+  loadDeltaOnStartupEl?.addEventListener('change', () => {
+    if (loadDeltaOnStartupEl instanceof HTMLInputElement)
+      persistLoadDeltaOnStartupPref(loadDeltaOnStartupEl.checked);
+  });
+
   /** [lng, lat] WGS84 — aligné sur `cfg` (site d’étude). */
   const center = [cfg.lon, cfg.lat];
 
@@ -3320,12 +3286,18 @@ async function boot() {
     const def = currentDefaultsForLayer(cfg.legend, deltaLayerEl.value);
     vminEl.value = String(def.defaultMin);
     vmaxEl.value = String(def.defaultMax);
-    await rebuildTimeline(mapAppCfg);
-    await refreshDelta(
-      deltaRefreshYear(),
-      deltaLayerEl.value,
-      deltaOptsFromSelection()
-    );
+    if (readLoadDeltaOnStartupPref()) {
+      await rebuildTimeline(mapAppCfg);
+      await refreshDelta(
+        deltaRefreshYear(),
+        deltaLayerEl.value,
+        deltaOptsFromSelection()
+      );
+    } else {
+      showTimelineIdlePlaceholder();
+      metaEl.textContent =
+        'Couche Δ et frise non chargées au démarrage — « Recalculer les cartes », modifier année ou paramètres Δ, ou cochez « Charger la couche Δ au démarrage » puis rechargez.';
+    }
     ensureCadastreLayer();
     syncCadastreUi();
     syncIgnLidarPathsLayerVisibility();

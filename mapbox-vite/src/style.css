@@ -373,6 +373,25 @@ h1 {
   line-height: 1.4;
 }
 
+.delta-startup-pref {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: 12px;
+  color: #e6edf3;
+  margin: 0.35rem 0;
+  cursor: pointer;
+}
+
+.delta-startup-pref input {
+  margin-top: 0.18rem;
+  flex-shrink: 0;
+}
+
+.delta-startup-pref-hint {
+  margin: -0.15rem 0 0.5rem;
+}
+
 hr {
   border: 0;
   border-top: 1px solid #30363d;
@@ -566,6 +585,10 @@ fieldset.ign-lidar-block button[type='button'] {
   flex-direction: column;
   gap: 0.45rem;
   margin-top: 0.5rem;
+}
+
+.ign-path-detect-intro {
+  margin: 0;
 }
 
 .ign-path-detect-grid label {

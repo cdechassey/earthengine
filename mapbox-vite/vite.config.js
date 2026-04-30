@@ -36,7 +36,8 @@ export default defineConfig({
   },
   server: {
     host: true,
-    port: 5173,
+    /** HMR : http://localhost:8080 (Docker dev : publier 8080:8080). */
+    port: 8080,
     strictPort: true,
     /** WebSocket HMR : même host que la page sauf override (proxy, LAN, Docker). */
     hmr: {

@@ -46,7 +46,7 @@ Carte web Earth Engine — prérequis (aligné sur scripts/ee-run.js)
    
    b) Cartes Δ OAuth : npm run map:oauth  → FastAPI http://127.0.0.1:3050  (/api/map/* uniquement).
    
-   c) Frontend : npm run map:dev depuis mapbox-vite  → UI http://127.0.0.1:5173
+   c) Frontend : npm run map:dev depuis mapbox-vite  → UI http://127.0.0.1:8080 (HMR)
       Le proxy envoie /api/map vers 3050 puis le reste /api vers 3040.
 
    Dans mapbox-vite/, copier env.template vers .env.local puis :

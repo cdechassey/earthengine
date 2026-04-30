@@ -20,6 +20,11 @@
         <p class="muted small">Ou cliquer sur la carte pour placer le point, puis bouton ci-dessus.</p>
       </fieldset>
       <label>Année <select id="year"></select></label>
+      <label class="delta-startup-pref">
+        <input type="checkbox" id="loadDeltaOnStartup" />
+        Charger la couche Δ au démarrage
+      </label>
+      <p class="muted small delta-startup-pref-hint">Préférence mémorisée dans ce navigateur.</p>
       <label>Δ actif <select id="deltaLayer"></select></label>
       <label>Min Δ <input type="number" id="vmin" step="any" /></label>
       <label>Max Δ <input type="number" id="vmax" step="any" /></label>
@@ -132,63 +137,22 @@
           Afficher les linéaires détectés sur la carte
         </label>
         <details class="ign-path-detect-details" open>
-          <summary>Paramètres détection chemins (déployé ouvrir / replier)</summary>
+          <summary>Paramètres DeepTrail (déployé ouvrir / replier)</summary>
           <div class="ign-path-detect-grid muted small">
+            <p class="muted small ign-path-detect-intro">
+              Couche WMTS pour la détection = <code>VITE_IGN_LIDAR_HD_LAYER</code> (défaut <code>mnt</code>), comme la carte LiDAR.
+            </p>
             <label>
-              Moteur
-              <select id="ignPathEngine" title="DeepTrail exige tensorflow-cpu côté serveur (voir requirements-django)">
-                <option value="classic">Classique (σ + directionnel / Frangi)</option>
-                <option value="deeptrail">DeepTrail (U-Net · estompage WMTS comme proxy DTM)</option>
-              </select>
+              Rayon nDTM local (m)
+              <input type="number" id="ignPathNdtmRadiusM" min="1" max="40" step="0.5" value="6" />
             </label>
             <label>
-              Couche WMTS (détection)
-              <select id="ignPathLayer" title="Vide = même couche que la variable d’environnement Vite">
-                <option value="">Comme la carte (.env)</option>
-                <option value="mnt">MNT (sol ombré)</option>
-                <option value="mnh">MNH (surfaces)</option>
-                <option value="mns">MNS</option>
-              </select>
+              Seuil probabilité (0–100)
+              <input type="number" id="ignPathProbThr" min="5" max="95" step="1" value="50" />
             </label>
             <label>
-              Fenêtre texture (px, impair)
-              <input type="number" id="ignPathTexWin" min="3" max="21" step="2" value="5" />
-            </label>
-            <label>
-              Fenêtre contexte turbulence (px, impair)
-              <input type="number" id="ignPathCtxWin" min="15" max="61" step="2" value="33" />
-            </label>
-            <label>
-              Percentile score seuil (50–99, plus bas = plus de candidats)
-              <input type="number" id="ignPathScorePct" min="50" max="99" step="0.5" value="72" />
-            </label>
-            <label>
-              Demi-longueur ligne directionnelle (px, vide = auto selon zoom)
-              <input type="text" id="ignPathDirHalf" inputmode="numeric" placeholder="auto" autocomplete="off" />
-            </label>
-            <label>
-              Nombre d’angles directionnels
-              <input type="number" id="ignPathDirAngles" min="6" max="36" step="1" value="18" />
-            </label>
-            <label>
-              Axe majeur minimal (px, filtre composantes)
-              <input type="number" id="ignPathMinMajor" min="8" max="200" step="1" value="32" />
-            </label>
-            <label>
-              Simplification géom. (m)
-              <input type="number" id="ignPathSimplifyM" min="0.2" max="10" step="0.1" value="1.2" />
-            </label>
-            <label>
-              DeepTrail — rayon nDTM local (m)
-              <input type="number" id="ignPathDeeptrailRadiusM" min="1" max="40" step="0.5" value="6" />
-            </label>
-            <label>
-              DeepTrail — seuil probabilité (0–100)
-              <input type="number" id="ignPathDeeptrailProbThr" min="5" max="95" step="1" value="50" />
-            </label>
-            <label>
-              DeepTrail — min. pixels par composante
-              <input type="number" id="ignPathDeeptrailMinCc" min="0" max="500" step="5" value="50" />
+              Min. pixels par composante
+              <input type="number" id="ignPathMinCc" min="0" max="500" step="5" value="50" />
             </label>
             <button type="button" id="ignPathDetectReset" class="ign-path-reset-btn">
               Réinitialiser ces paramètres
@@ -197,9 +161,10 @@
         </details>
         <p class="muted small">
           Analyse LiDAR HD côté serveur (async) sur l’emprise visible ; linéaires en surcouche orange
-          (zoom 14–18). « DeepTrail » utilise le modèle
-          <a href="https://github.com/IrinaTerentieva/DeepTrail" target="_blank" rel="noopener">DeepTrail</a>
-          (CC&nbsp;BY-NC&nbsp;4.0) sur l’ombrage WMTS IGN (proxy DTM) — transfert de domaine depuis le Canada.
+          (zoom 14–18). Modèle
+          <a href="https://github.com/appliedgrg/trails-tracks-mapper" target="_blank" rel="noopener">trails-tracks-mapper</a>
+          / DeepTrail
+          (CC&nbsp;BY-NC&nbsp;4.0) sur l’ombrage WMTS IGN — transfert de domaine depuis le Canada.
           Les réglages sont mémorisés dans le navigateur et dans « Enregistrer ma vue ».
         </p>
       </fieldset>

@@ -216,7 +216,7 @@ def _run_sliding_predict_isolated(
         "Le sous-processus DeepTrail (TensorFlow) s'est arrêté brutalement "
         "(BrokenProcessPool). Cause fréquente : image linux/amd64 sous Docker sur Mac ARM "
         "(SIGILL / QEMU), manque de mémoire, ou crash natif TF. "
-        "Pistes : moteur « classic », DeepTrail via ONNX sur Docker arm64 (INSTALL_DEEPTRAIL_ONNX), "
+        "Pistes : DeepTrail via ONNX sur Docker arm64 (INSTALL_DEEPTRAIL_ONNX), "
         "hôte linux/amd64 natif, ou augmenter la mémoire Docker. "
         "Voir aussi DEEPTRAIL_IN_SUBPROCESS dans env.template."
     )
@@ -411,8 +411,7 @@ def _load_deeptrail_model():
                 "TensorFlow absent : pip install -r requirements-deeptrail.txt en local ; "
                 "sous Docker arm64 (Apple Silicon), préférer ONNX : "
                 "INSTALL_DEEPTRAIL_ONNX=1 + DEEPTRAIL_ONNX_PATH (voir scripts/export_deeptrail_to_onnx.py) ; "
-                "sinon image linux/amd64 + INSTALL_DEEPTRAIL=1 (risque SIGILL sous QEMU), "
-                "ou moteur « classic »."
+                "sinon image linux/amd64 + INSTALL_DEEPTRAIL=1 (risque SIGILL sous QEMU)."
             ) from exc
 
         path = (os.environ.get("DEEPTRAIL_MODEL_PATH") or "").strip()
