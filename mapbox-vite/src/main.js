@@ -30,6 +30,8 @@ const dwMinEl = document.getElementById('dwMin');
 const opacityDeltaEl = document.getElementById('opacityDelta');
 const resetBtn = document.getElementById('resetDelta');
 const auxTogglesEl = document.getElementById('auxToggles');
+const cadastreToggleEl = document.getElementById('cadastreToggle');
+const cadastreOpacityEl = document.getElementById('cadastreOpacity');
 const ignLidarShowBrutEl = document.getElementById('ignLidarShowBrut');
 const ignLidarShowDegradeEl = document.getElementById('ignLidarShowDegrade');
 const opacityIgnLidarEl = document.getElementById('opacityIgnLidar');
@@ -55,6 +57,9 @@ let mapAppCfg = /** @type {Record<string, unknown> | null} */ (null);
 /** Point d’étude EE sur la carte Mapbox */
 let studySiteMarker = /** @type {mapboxgl.Marker | null} */ (null);
 let auxLayerIds = [];
+/** Source / calque raster cadastre IGN (toujours déplacé au-dessus du Δ après refresh). */
+const CADASTRE_SOURCE_ID = 'ign-cadastre-parcels';
+const CADASTRE_LAYER_ID = 'cadastre-parcellaire-express';
 let debounceId = 0;
 /** Référence semaine sélectionnée : null = fenêtre « printemps » comme le script EE. */
 let selectedIsoWeek = null;
@@ -1343,6 +1348,21 @@ function ignLidarHdTileTemplate() {
   return u;
 }
 
+/** Parcellaire express WMTS — style « PCI vecteur », pyramide PM (sans clé API). */
+function cadastreGeopfTileTemplate() {
+  const layerId = 'CADASTRALPARCELS.PARCELLAIRE_EXPRESS';
+  return (
+    'https://data.geopf.fr/wmts?' +
+    'layer=' +
+    encodeURIComponent(layerId) +
+    '&style=' +
+    encodeURIComponent('PCI vecteur') +
+    '&tilematrixset=PM' +
+    '&tilematrix={z}&tilecol={x}&tilerow={y}' +
+    '&Service=WMTS&Request=GetTile&Version=1.0.0&Format=image/png'
+  );
+}
+
 function syncIgnLidarHdStyle() {
   if (!map) return;
   const showBrut =
@@ -1423,44 +1443,48 @@ function ignLidarHdRasterGradientLayerOpts() {
 }
 function ensureIgnLidarHdLayer() {
   if (!map) return;
-  const want = ignLidarHdTileTemplate();
-  const existing = map.getSource(IGN_LIDAR_HD_SRC);
-  if (existing && existing.type === 'raster') {
-    const tiles = /** @type {{ tiles?: string[] }} */ (existing).tiles;
-    if (tiles?.[0] === want) {
-      if (!map.getLayer(IGN_LIDAR_HD_LAYER_RAW)) {
-        map.addLayer(
-          ignLidarHdRasterRawLayerOpts(),
-          ignLidarHdInsertBeforeDelta()
-        );
+  try {
+    const want = ignLidarHdTileTemplate();
+    const existing = map.getSource(IGN_LIDAR_HD_SRC);
+    if (existing && existing.type === 'raster') {
+      const tiles = /** @type {{ tiles?: string[] }} */ (existing).tiles;
+      if (tiles?.[0] === want) {
+        if (!map.getLayer(IGN_LIDAR_HD_LAYER_RAW)) {
+          map.addLayer(
+            ignLidarHdRasterRawLayerOpts(),
+            ignLidarHdInsertBeforeDelta()
+          );
+        }
+        if (!map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT)) {
+          map.addLayer(
+            ignLidarHdRasterGradientLayerOpts(),
+            ignLidarHdInsertBeforeDelta()
+          );
+        }
+        syncIgnLidarHdStyle();
+        applyIgnLidarHdMapPaint();
+        return;
       }
-      if (!map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT)) {
-        map.addLayer(
-          ignLidarHdRasterGradientLayerOpts(),
-          ignLidarHdInsertBeforeDelta()
-        );
-      }
-      syncIgnLidarHdStyle();
-      applyIgnLidarHdMapPaint();
-      return;
+      if (map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT))
+        map.removeLayer(IGN_LIDAR_HD_LAYER_GRADIENT);
+      if (map.getLayer(IGN_LIDAR_HD_LAYER_RAW))
+        map.removeLayer(IGN_LIDAR_HD_LAYER_RAW);
+      map.removeSource(IGN_LIDAR_HD_SRC);
     }
-    if (map.getLayer(IGN_LIDAR_HD_LAYER_GRADIENT))
-      map.removeLayer(IGN_LIDAR_HD_LAYER_GRADIENT);
-    if (map.getLayer(IGN_LIDAR_HD_LAYER_RAW))
-      map.removeLayer(IGN_LIDAR_HD_LAYER_RAW);
-    map.removeSource(IGN_LIDAR_HD_SRC);
+    map.addSource(IGN_LIDAR_HD_SRC, {
+      type: 'raster',
+      tiles: [want],
+      tileSize: 256,
+      maxzoom: 18,
+      attribution: '© IGN / Géoplateforme · LiDAR HD',
+    });
+    map.addLayer(ignLidarHdRasterRawLayerOpts(), ignLidarHdInsertBeforeDelta());
+    map.addLayer(ignLidarHdRasterGradientLayerOpts(), ignLidarHdInsertBeforeDelta());
+    syncIgnLidarHdStyle();
+    applyIgnLidarHdMapPaint();
+  } finally {
+    raiseCadastreToTop();
   }
-  map.addSource(IGN_LIDAR_HD_SRC, {
-    type: 'raster',
-    tiles: [want],
-    tileSize: 256,
-    maxzoom: 18,
-    attribution: '© IGN / Géoplateforme · LiDAR HD',
-  });
-  map.addLayer(ignLidarHdRasterRawLayerOpts(), ignLidarHdInsertBeforeDelta());
-  map.addLayer(ignLidarHdRasterGradientLayerOpts(), ignLidarHdInsertBeforeDelta());
-  syncIgnLidarHdStyle();
-  applyIgnLidarHdMapPaint();
 }
 
 /**
@@ -1524,6 +1548,63 @@ function addAuxiliaryLayers(payload) {
     );
     auxLayerIds.push(lid);
   }
+  raiseCadastreToTop();
+}
+
+/** Déplace le cadastre au sommet de la pile (Δ, couches aux., LiDAR posées après ou avant selon ordre d’ajout). */
+function raiseCadastreToTop() {
+  if (!map || !map.getLayer(CADASTRE_LAYER_ID)) return;
+  try {
+    map.moveLayer(CADASTRE_LAYER_ID);
+  } catch (_) {
+    /* reorder transitoire */
+  }
+}
+
+function ensureCadastreLayer() {
+  if (!map) return;
+  if (map.getSource(CADASTRE_SOURCE_ID)) {
+    raiseCadastreToTop();
+    return;
+  }
+  map.addSource(CADASTRE_SOURCE_ID, {
+    type: 'raster',
+    tiles: [cadastreGeopfTileTemplate()],
+    tileSize: 256,
+    attribution: '© DGFiP · IGN',
+    maxzoom: 19,
+  });
+  map.addLayer({
+    id: CADASTRE_LAYER_ID,
+    type: 'raster',
+    source: CADASTRE_SOURCE_ID,
+    paint: {
+      'raster-opacity':
+        cadastreOpacityEl instanceof HTMLInputElement
+          ? Number(cadastreOpacityEl.value)
+          : 0.72,
+    },
+    layout: { visibility: 'none' },
+  });
+  raiseCadastreToTop();
+}
+
+function syncCadastreUi() {
+  if (!map || !map.getLayer(CADASTRE_LAYER_ID)) return;
+  const vis =
+    cadastreToggleEl instanceof HTMLInputElement && cadastreToggleEl.checked
+      ? 'visible'
+      : 'none';
+  map.setLayoutProperty(CADASTRE_LAYER_ID, 'visibility', vis);
+  const op =
+    cadastreOpacityEl instanceof HTMLInputElement
+      ? Number(cadastreOpacityEl.value)
+      : 0.72;
+  map.setPaintProperty(
+    CADASTRE_LAYER_ID,
+    'raster-opacity',
+    Number.isFinite(op) ? op : 0.72
+  );
 }
 
 function removeDelta() {
@@ -1582,6 +1663,7 @@ async function refreshDelta(y, layerId, opt = {}) {
       : '';
   metaEl.textContent =
     'Δ ' + d.label + ' · année ' + d.year + wk + ' · opacité ' + Number(opacityDeltaEl.value).toFixed(2);
+  raiseCadastreToTop();
 }
 
 function scheduleDelta() {
@@ -2630,6 +2712,8 @@ async function boot() {
       deltaLayerEl.value,
       deltaOptsFromSelection()
     );
+    ensureCadastreLayer();
+    syncCadastreUi();
   });
 
   wireTimelineCarousel();
@@ -2678,6 +2762,15 @@ async function boot() {
   ignLidarShowBrutEl?.addEventListener('change', () => syncIgnLidarHdStyle());
   ignLidarShowDegradeEl?.addEventListener('change', () => syncIgnLidarHdStyle());
   opacityIgnLidarEl?.addEventListener('input', () => syncIgnLidarHdStyle());
+
+  cadastreToggleEl?.addEventListener('change', () => {
+    ensureCadastreLayer();
+    syncCadastreUi();
+  });
+  cadastreOpacityEl?.addEventListener('input', () => {
+    ensureCadastreLayer();
+    syncCadastreUi();
+  });
 
   resetBtn.addEventListener('click', () => {
     const def = currentDefaultsForLayer(cfg.legend, deltaLayerEl.value);

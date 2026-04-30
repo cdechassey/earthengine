@@ -393,21 +393,24 @@ input[type='color'] {
   cursor: pointer;
 }
 
-fieldset.ign-lidar-block {
+fieldset.ign-lidar-block,
+fieldset.cadastre-block {
   border: 1px solid #30363d;
   border-radius: 8px;
   padding: 0.5rem 0.65rem 0.65rem;
   margin: 0 0 0.85rem;
 }
 
-fieldset.ign-lidar-block legend {
+fieldset.ign-lidar-block legend,
+fieldset.cadastre-block legend {
   font-size: 12px;
   font-weight: 600;
   color: #8b949e;
   padding: 0 4px;
 }
 
-.ign-lidar-hint {
+.ign-lidar-hint,
+.cadastre-hint {
   margin-top: 0.35rem !important;
 }
 
