@@ -1,6 +1,7 @@
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import './style.css';
+import { authApi } from './api-auth.js';
 
 const tokenRaw = import.meta.env.VITE_MAPBOX_TOKEN || '';
 /** Jeton utilisé après trim (chemins/quotes évites). */
@@ -46,12 +47,20 @@ const ignLidarLegMidEl = document.getElementById('ignLidarLegMid');
 const ignLidarLegendPresetEl = document.getElementById('ignLidarLegendPreset');
 const ignLidarLegendResetEl = document.getElementById('ignLidarLegendReset');
 const metaEl = document.getElementById('meta');
+const accountStatusEl = document.getElementById('accountStatus');
+const accountLogoutEl = document.getElementById('accountLogout');
+const accountSwitchEl = document.getElementById('accountSwitchUser');
+const accountSaveStateEl = document.getElementById('accountSaveState');
+const accountLoadStateEl = document.getElementById('accountLoadState');
+const accountMsgEl = document.getElementById('accountMsg');
 const timelineTrackEl = document.getElementById('timelineTrack');
 const timelineHintEl = document.getElementById('timelineHint');
 const timelineScrollPrevEl = document.getElementById('timelineScrollPrev');
 const timelineScrollNextEl = document.getElementById('timelineScrollNext');
 
 let map = null;
+/** Dernière session Django (nom affiché dans le panneau compte). */
+let sessionUsername = null;
 /** Référencée par rebuildTimeline / changement année après boot. */
 let mapAppCfg = /** @type {Record<string, unknown> | null} */ (null);
 /** Point d’étude EE sur la carte Mapbox */
@@ -406,7 +415,7 @@ async function findNeighborThumbUrls(failedYear, failedIso) {
 
   for (let i = chrono.length - 1; i >= 0; i--) {
     const c = chrono[i];
-    if (chronoCompare(c, failed) >= 0) continue;
+    if (chronCompare(c, failed) >= 0) continue;
     const ctx = ctxForYearString(c.year);
     const u = await thumbUrlForTimelineWeek(c.year, c.iso, ctx);
     if (u) {
@@ -416,7 +425,7 @@ async function findNeighborThumbUrls(failedYear, failedIso) {
   }
   for (let i = 0; i < chrono.length; i++) {
     const c = chrono[i];
-    if (chronoCompare(c, failed) <= 0) continue;
+    if (chronCompare(c, failed) <= 0) continue;
     const ctx = ctxForYearString(c.year);
     const u = await thumbUrlForTimelineWeek(c.year, c.iso, ctx);
     if (u) {
@@ -506,7 +515,7 @@ function applyTimelineGapSplit(
       '<div class="thumb-split-cell" title="Semaine S' +
         lw +
         ' (borne passée)" aria-hidden="true"><img loading="lazy" alt="" src="' +
-        escapeHtml(lowerUrl) +
+        escapeHtml(eeFetchProxyPath(lowerUrl)) +
         '"/></div>'
     );
   }
@@ -515,7 +524,7 @@ function applyTimelineGapSplit(
       '<div class="thumb-split-cell" title="Semaine S' +
         uw +
         ' (borne future)" aria-hidden="true"><img loading="lazy" alt="" src="' +
-        escapeHtml(upperUrl) +
+        escapeHtml(eeFetchProxyPath(upperUrl)) +
         '"/></div>'
     );
   }
@@ -553,11 +562,11 @@ function propagateGapNeighbors(failedYear, failedIso, lowerN, upperN) {
   if (!lowerN || !upperN || !lowerN.url || !upperN.url) return;
   const lo = { year: lowerN.year, iso: lowerN.iso };
   const hi = { year: upperN.year, iso: upperN.iso };
-  if (chronoCompare(lo, hi) >= 0) return;
+  if (chronCompare(lo, hi) >= 0) return;
   const between = timelineWeekChrono.filter((c) => {
     return (
-      chronoCompare(lo, c) < 0 &&
-      chronoCompare(c, hi) < 0 &&
+      chronCompare(lo, c) < 0 &&
+      chronCompare(c, hi) < 0 &&
       !(c.year === failedYear && c.iso === failedIso)
     );
   });
@@ -839,6 +848,13 @@ function siteQs() {
   };
 }
 
+/** L’application carte n’est servie qu’aux utilisateurs authentifiés (API protégée + garde ici). */
+function redirectToLogin() {
+  const path = window.location.pathname + window.location.search;
+  const next = path && path !== '/login.html' ? path : '/';
+  window.location.replace('/login.html?next=' + encodeURIComponent(next));
+}
+
 /** @param {Record<string, string | undefined>} [q] */
 async function fetchApi(path, q = {}) {
   const u = new URL(path, window.location.origin);
@@ -846,7 +862,11 @@ async function fetchApi(path, q = {}) {
   Object.entries(merged).forEach(([k, v]) => {
     if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
   });
-  const r = await fetch(u.pathname + u.search);
+  const r = await fetch(u.pathname + u.search, { credentials: 'include' });
+  if (r.status === 401) {
+    redirectToLogin();
+    throw new Error('Connexion requise');
+  }
   if (!r.ok) {
     const raw = await r.text();
     let msg = raw;
@@ -858,6 +878,184 @@ async function fetchApi(path, q = {}) {
     throw new Error(msg || r.statusText);
   }
   return r.json();
+}
+
+function collectUserMapPayload() {
+  const auxVisibility = {};
+  auxTogglesEl?.querySelectorAll('input[type=checkbox]').forEach((cb) => {
+    if (!(cb instanceof HTMLInputElement) || !cb.id.startsWith('aux-layer-')) return;
+    auxVisibility[cb.id.slice('aux-layer-'.length)] = cb.checked;
+  });
+  const slo = document.getElementById('studyLon');
+  const sla = document.getElementById('studyLat');
+  const sbu = document.getElementById('studyBufferM');
+  return {
+    version: 1,
+    year: yearEl instanceof HTMLSelectElement ? yearEl.value : '',
+    deltaLayerId: deltaLayerEl instanceof HTMLSelectElement ? deltaLayerEl.value : '',
+    vmin: vminEl instanceof HTMLInputElement ? vminEl.value : '',
+    vmax: vmaxEl instanceof HTMLInputElement ? vmaxEl.value : '',
+    dwMin: dwMinEl instanceof HTMLInputElement ? dwMinEl.value : '',
+    opacityDelta: opacityDeltaEl instanceof HTMLInputElement ? opacityDeltaEl.value : '',
+    studyLon: slo instanceof HTMLInputElement ? slo.value : '',
+    studyLat: sla instanceof HTMLInputElement ? sla.value : '',
+    studyBufferM: sbu instanceof HTMLInputElement ? sbu.value : '',
+    auxVisibility,
+    cadastreVisible:
+      cadastreToggleEl instanceof HTMLInputElement ? cadastreToggleEl.checked : false,
+    cadastreOpacity:
+      cadastreOpacityEl instanceof HTMLInputElement ? cadastreOpacityEl.value : '',
+    ignLidar: {
+      showBrut:
+        ignLidarShowBrutEl instanceof HTMLInputElement ? ignLidarShowBrutEl.checked : false,
+      showDegrade:
+        ignLidarShowDegradeEl instanceof HTMLInputElement
+          ? ignLidarShowDegradeEl.checked
+          : false,
+      opacity:
+        opacityIgnLidarEl instanceof HTMLInputElement ? opacityIgnLidarEl.value : '',
+      legend: domToIgnLidarLegendCfg(),
+    },
+  };
+}
+
+/** @param {Record<string, unknown>} p */
+async function applyUserMapPayload(p) {
+  if (!p || typeof p !== 'object') return;
+  if (typeof p.year === 'string' && yearEl instanceof HTMLSelectElement) {
+    const y = p.year;
+    if ([...yearEl.options].some((o) => o.value === y)) yearEl.value = y;
+  }
+  if (typeof p.deltaLayerId === 'string' && deltaLayerEl instanceof HTMLSelectElement) {
+    const id = p.deltaLayerId;
+    if ([...deltaLayerEl.options].some((o) => o.value === id)) deltaLayerEl.value = id;
+  }
+  if (typeof p.vmin === 'string' && vminEl instanceof HTMLInputElement) vminEl.value = p.vmin;
+  if (typeof p.vmax === 'string' && vmaxEl instanceof HTMLInputElement) vmaxEl.value = p.vmax;
+  if (typeof p.dwMin === 'string' && dwMinEl instanceof HTMLInputElement) dwMinEl.value = p.dwMin;
+  if (typeof p.opacityDelta === 'string' && opacityDeltaEl instanceof HTMLInputElement)
+    opacityDeltaEl.value = p.opacityDelta;
+  const slo = document.getElementById('studyLon');
+  const sla = document.getElementById('studyLat');
+  const sbu = document.getElementById('studyBufferM');
+  if (typeof p.studyLon === 'string' && slo instanceof HTMLInputElement) slo.value = p.studyLon;
+  if (typeof p.studyLat === 'string' && sla instanceof HTMLInputElement) sla.value = p.studyLat;
+  if (typeof p.studyBufferM === 'string' && sbu instanceof HTMLInputElement)
+    sbu.value = p.studyBufferM;
+  if (p.auxVisibility && typeof p.auxVisibility === 'object') {
+    for (const [id, vis] of Object.entries(
+      /** @type {Record<string, boolean>} */ (p.auxVisibility)
+    )) {
+      const cb = document.getElementById('aux-layer-' + id);
+      if (cb instanceof HTMLInputElement) cb.checked = !!vis;
+    }
+  }
+  if (typeof p.cadastreVisible === 'boolean' && cadastreToggleEl instanceof HTMLInputElement)
+    cadastreToggleEl.checked = p.cadastreVisible;
+  if (typeof p.cadastreOpacity === 'string' && cadastreOpacityEl instanceof HTMLInputElement)
+    cadastreOpacityEl.value = p.cadastreOpacity;
+  const il = p.ignLidar && typeof p.ignLidar === 'object' ? p.ignLidar : null;
+  if (il) {
+    if (typeof il.showBrut === 'boolean' && ignLidarShowBrutEl instanceof HTMLInputElement)
+      ignLidarShowBrutEl.checked = il.showBrut;
+    if (typeof il.showDegrade === 'boolean' && ignLidarShowDegradeEl instanceof HTMLInputElement)
+      ignLidarShowDegradeEl.checked = il.showDegrade;
+    if (typeof il.opacity === 'string' && opacityIgnLidarEl instanceof HTMLInputElement)
+      opacityIgnLidarEl.value = il.opacity;
+    const leg = il.legend;
+    if (leg && typeof leg === 'object')
+      applyIgnLidarLegendCfgToDom(
+        /** @type {Parameters<typeof applyIgnLidarLegendCfgToDom>[0]} */ (leg)
+      );
+  }
+  persistIgnLidarLegend(domToIgnLidarLegendCfg());
+  clearTimelineThumbCache();
+  await reloadStudySiteMaps();
+}
+
+function setAccountMessage(text) {
+  if (accountMsgEl) accountMsgEl.textContent = text || '';
+}
+
+async function refreshAccountStatus() {
+  try {
+    const r = await fetch('/api/auth/whoami', { credentials: 'include' });
+    if (r.ok) {
+      const j = /** @type {{ username?: string }} */ (await r.json());
+      sessionUsername = (j && j.username) || null;
+      if (accountStatusEl)
+        accountStatusEl.textContent = sessionUsername
+          ? 'Connecté : ' + sessionUsername
+          : 'Connecté';
+      return true;
+    }
+  } catch {
+    /* */
+  }
+  sessionUsername = null;
+  if (accountStatusEl) accountStatusEl.textContent = 'Non connecté';
+  return false;
+}
+
+function wireAccountPanel() {
+  accountSwitchEl?.addEventListener('click', async () => {
+    setAccountMessage('');
+    try {
+      await authApi('POST', '/api/auth/logout', {});
+    } catch {
+      /* */
+    }
+    sessionUsername = null;
+    const next = window.location.pathname + window.location.search || '/';
+    window.location.href = '/login.html?next=' + encodeURIComponent(next || '/');
+  });
+  accountLogoutEl?.addEventListener('click', async () => {
+    setAccountMessage('');
+    try {
+      await authApi('POST', '/api/auth/logout', {});
+    } catch {
+      /* */
+    }
+    sessionUsername = null;
+    window.location.href = '/login.html';
+  });
+  accountSaveStateEl?.addEventListener('click', async () => {
+    setAccountMessage('');
+    const ok = await refreshAccountStatus();
+    if (!ok) {
+      setAccountMessage('Connectez-vous pour enregistrer.');
+      return;
+    }
+    try {
+      await authApi('PATCH', '/api/me/map-state', {
+        payload: collectUserMapPayload(),
+      });
+      setAccountMessage('Vue enregistrée.');
+    } catch (e) {
+      setAccountMessage(String(e && e.message ? e.message : e));
+    }
+  });
+  accountLoadStateEl?.addEventListener('click', async () => {
+    setAccountMessage('');
+    const ok = await refreshAccountStatus();
+    if (!ok) {
+      setAccountMessage('Connectez-vous pour restaurer.');
+      return;
+    }
+    try {
+      const r = await fetch('/api/me/map-state', { credentials: 'include' });
+      if (!r.ok) throw new Error(await r.text());
+      const payload = await r.json();
+      await applyUserMapPayload(
+        payload && typeof payload === 'object'
+          ? /** @type {Record<string, unknown>} */ (payload)
+          : {}
+      );
+      setAccountMessage('Vue restaurée.');
+    } catch (e) {
+      setAccountMessage(String(e && e.message ? e.message : e));
+    }
+  });
 }
 
 const IGN_LIDAR_LEGEND_STORAGE_KEY = 'earthengine.mapbox.ignLidarLegend.v1';
@@ -1322,6 +1520,25 @@ function wireIgnLidarLegendUi() {
 
 const EE_TILE_HOST = 'earthengine.googleapis.com';
 
+/**
+ * Relaie une ressource EE (tuile, getThumbURL, …) vers `/api/map/tiles/ee-fetch`
+ * pour réutiliser l’OAuth serveur + cookie de session (les `<img>` ne passent pas par transformRequest Mapbox).
+ */
+function eeFetchProxyPath(eeHttpsUrl) {
+  if (!eeHttpsUrl || typeof eeHttpsUrl !== 'string') return eeHttpsUrl;
+  try {
+    const parsed = new URL(eeHttpsUrl, window.location.origin);
+    if (parsed.hostname === EE_TILE_HOST) {
+      const prox = new URL('/api/map/tiles/ee-fetch', window.location.origin);
+      prox.searchParams.set('u', eeHttpsUrl);
+      return prox.pathname + prox.search;
+    }
+  } catch {
+    /* */
+  }
+  return eeHttpsUrl;
+}
+
 const IGN_LIDAR_HD_SRC = 'ign-lidar-hd-src';
 const IGN_LIDAR_HD_LAYER_RAW = 'ign-lidar-hd-brut';
 const IGN_LIDAR_HD_LAYER_GRADIENT = 'ign-lidar-hd-degrade';
@@ -1492,15 +1709,9 @@ function ensureIgnLidarHdLayer() {
  * (contrairement au serveur Python). On relaie vers /api/map/tiles/ee-fetch (AuthorizedSession).
  */
 function transformMapRequest(url, _resourceType) {
-  try {
-    const parsed = new URL(url, window.location.origin);
-    if (parsed.hostname === EE_TILE_HOST) {
-      const prox = new URL('/api/map/tiles/ee-fetch', window.location.origin);
-      prox.searchParams.set('u', url);
-      return { url: prox.pathname + prox.search };
-    }
-  } catch {
-    /* URL relative ou mal formée */
+  const path = eeFetchProxyPath(url);
+  if (path !== url) {
+    return { url: path, credentials: 'include' };
   }
   return { url };
 }
@@ -1754,7 +1965,7 @@ function ensureTimelineThumbIo() {
         void loadThumbInto(el);
       }
     },
-    { root: timelineTrackEl, rootMargin: '80px', threshold: 0.02 }
+    { root: timelineTrackEl, rootMargin: '120px', threshold: 0 }
   );
   return timelineThumbIo;
 }
@@ -1768,8 +1979,66 @@ function observeTimelineThumbs(nodes) {
   }
 }
 
+/** Déclenche un chargement pour les puces déjà dans la zone visible (filet de sécurité si l’IO rate le premier frame). */
+function unveilVisibleTimelineThumbs() {
+  if (!timelineTrackEl) return;
+  const nodes = timelineTrackEl.querySelectorAll('.timeline-item[data-requires-thumb="1"]');
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!(el instanceof HTMLElement)) continue;
+    if (el.dataset.mode === 'season') continue;
+    if (el.classList.contains('is-nodata')) continue;
+    if (!el.dataset.isoWeek) continue;
+    const er = el.getBoundingClientRect();
+    const tr = timelineTrackEl.getBoundingClientRect();
+    const m = 120;
+    const vis =
+      er.width > 0 &&
+      er.height > 0 &&
+      er.bottom >= tr.top - m &&
+      er.top <= tr.bottom + m &&
+      er.right >= tr.left - m &&
+      er.left <= tr.right + m;
+    if (vis) void loadThumbInto(el);
+  }
+}
+
 function attachThumbLoader() {
   observeTimelineThumbs(timelineTrackEl.querySelectorAll('[data-requires-thumb="1"]'));
+  requestAnimationFrame(() => unveilVisibleTimelineThumbs());
+}
+
+function revokeThumbBlobsInWrap(wrap) {
+  wrap.querySelectorAll('img[data-thumb-blob="1"]').forEach((node) => {
+    if (node instanceof HTMLImageElement && node.src.startsWith('blob:'))
+      URL.revokeObjectURL(node.src);
+  });
+}
+
+/**
+ * PNG miniature : même chaîne d’auth que `fetchApi` (`credentials: 'include'`).
+ * Repli sur `img.src = url` si le navigateur bloque ou type inattendu.
+ */
+async function setThumbImgFromAuthenticatedFetch(img, proxiedPath) {
+  try {
+    const fr = await fetch(proxiedPath, { credentials: 'include' });
+    if (fr.ok) {
+      const blob = await fr.blob();
+      const okType =
+        !blob.type ||
+        blob.type.startsWith('image/') ||
+        blob.type === 'application/octet-stream';
+      if (okType && blob.size > 0) {
+        img.src = URL.createObjectURL(blob);
+        img.dataset.thumbBlob = '1';
+        return;
+      }
+    }
+  } catch {
+    /* */
+  }
+  img.removeAttribute('data-thumb-blob');
+  img.src = proxiedPath;
 }
 
 function clearTimelineThumbCache() {
@@ -1882,16 +2151,19 @@ async function loadThumbInto(itemEl) {
     if (isCov && actD && actF) {
       thumbFetchCache.set(covThumbCacheKey(actD, actF, ctx), url);
     } else if (iso) thumbFetchCache.set(thumbCacheKey(iso, ctx), url);
+    revokeThumbBlobsInWrap(wrap);
     wrap.textContent = '';
     const img = document.createElement('img');
     img.alt = '';
-    img.src = url;
     img.loading = 'lazy';
+    const proxied = eeFetchProxyPath(url);
     itemEl.dataset.thumbCk = ck;
     itemEl.dataset.thumbState = 'ok';
     img.addEventListener(
       'error',
       () => {
+        if (img.dataset.thumbBlob === '1' && img.src.startsWith('blob:'))
+          URL.revokeObjectURL(img.src);
         void maybeFillGapAroundFailedThumb(
           itemEl,
           wrap,
@@ -1904,6 +2176,7 @@ async function loadThumbInto(itemEl) {
       { once: true }
     );
     wrap.appendChild(img);
+    await setThumbImgFromAuthenticatedFetch(img, proxied);
     scheduleTimelineMerge();
   } catch (e) {
     console.warn('Miniature Δ', iso || actD, e);
@@ -2501,6 +2774,7 @@ async function injectTimelineYear(targetYear, place) {
         prevSl + (timelineTrackEl.scrollWidth - prevW);
     }
     observeTimelineThumbs(newBtns);
+    requestAnimationFrame(() => unveilVisibleTimelineThumbs());
   } catch (e) {
     console.warn('Frise année', targetYear, e);
   } finally {
@@ -2525,6 +2799,7 @@ function wireTimelineCarousel() {
       edgeTid = window.setTimeout(() => {
         const el = timelineTrackEl;
         if (!el || timelineInjectInFlight) return;
+        unveilVisibleTimelineThumbs();
         if (el.scrollLeft <= TIMELINE_EDGE_PX) {
           void injectAdjacentYearAtEdge('prev');
         } else if (
@@ -2575,6 +2850,14 @@ async function boot() {
     hintEl.textContent =
       'Crée mapbox-vite/.env.local avec VITE_MAPBOX_TOKEN=sk.… (voir env.template).';
   }
+
+  const who = await fetch('/api/auth/whoami', { credentials: 'include' });
+  if (!who.ok) {
+    redirectToLogin();
+    return;
+  }
+  const whoj = /** @type {{ username?: string }} */ (await who.json());
+  sessionUsername = (whoj && whoj.username) || null;
 
   const cfg = await fetchApi('/api/map/config', {});
   mapAppCfg = /** @type {Record<string, unknown>} */ (cfg);
@@ -2657,11 +2940,32 @@ async function boot() {
         : raw != null
           ? JSON.stringify(raw)
           : '';
+    const status =
+      raw != null && typeof raw === 'object' && 'status' in raw
+        ? Number(/** @type {{ status?: unknown }} */ (raw).status)
+        : NaN;
+    const low = msg.toLowerCase();
+    const badTokenHint =
+      low.includes('bad request') ||
+      low.includes('unauthorized') ||
+      low.includes('forbidden') ||
+      (!Number.isNaN(status) && (status === 400 || status === 401 || status === 403));
     hintEl.hidden = false;
-    hintEl.textContent =
-      'Erreur Mapbox « ' +
-      msg +
-      ' » — sans jeton valide (VITE_MAPBOX_TOKEN + redémarrage de Vite) le fond peut rester vide ; voir aussi le pare-feu / api.mapbox.com.';
+    let detail =
+      'Erreur Mapbox « ' + msg + ' ». ';
+    if (!token) {
+      detail +=
+        'Aucun jeton : ajoute VITE_MAPBOX_TOKEN (pk.…) dans mapbox-vite/.env ou .env.local puis redémarre Vite.';
+    } else if (badTokenHint) {
+      detail +=
+        'Cause fréquente : jeton révoqué / inconnu, ou restrictions d’URL sur account.mapbox.com (autorise http://localhost:* et http://127.0.0.1:*, ou l’hôte exact que tu utilises). ';
+      detail +=
+        'Image Docker : le jeton est figé au build — définir VITE_MAPBOX_TOKEN dans la .env lue par docker compose puis docker compose build --no-cache nginx (ou service nginx). ';
+    } else {
+      detail +=
+        'Si le fond reste vide : VITE_MAPBOX_TOKEN + redémarrage de Vite ; pare-feu / accès api.mapbox.com.';
+    }
+    hintEl.textContent = detail;
   });
 
   /** Après mise en page grid : certains layouts gardent canvas 0×0 jusqu'à resize(). */
@@ -2717,6 +3021,8 @@ async function boot() {
   });
 
   wireTimelineCarousel();
+  wireAccountPanel();
+  void refreshAccountStatus();
 
   yearEl.addEventListener('change', async () => {
     try {

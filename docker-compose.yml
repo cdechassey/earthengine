@@ -1,0 +1,85 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-earthengine}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-earthengine}
+      POSTGRES_DB: ${POSTGRES_DB:-earthengine}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-earthengine} -d ${POSTGRES_DB:-earthengine}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  django:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.django
+    # Fichiers optionnels : EE_PROJECT_ID et secrets EE sont souvent dans `mapbox-vite/.env`
+    # seulement ; ne pas forcer EE_PROJECT_ID dans `environment` (priorité > env_file), sinon
+    # une interpolation vide écrase la valeur chargée depuis ces fichiers.
+    env_file:
+      - path: .env
+        required: false
+      - path: mapbox-vite/.env
+        required: false
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-earthengine}
+      POSTGRES_USER: ${POSTGRES_USER:-earthengine}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-earthengine}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-compose-secret-change-me}
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-django,localhost,127.0.0.1,nginx}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-0}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      # Même fusion .env / mapbox-vite/.env que en local (clé Cloud EE après OAuth, etc.)
+      EARTHENGINE_DOTENV_OVERLAY: "1"
+      EE_TILE_CACHE_DIR: ${EE_TILE_CACHE_DIR:-/var/cache/ee-tiles}
+      MAP_JSON_CACHE_TTL_SEC: ${MAP_JSON_CACHE_TTL_SEC:-120}
+      MAP_THUMB_JSON_CACHE_TTL_SEC: ${MAP_THUMB_JSON_CACHE_TTL_SEC:-600}
+      EE_TILE_CACHE_TTL_SEC: ${EE_TILE_CACHE_TTL_SEC:-86400}
+      EE_TILE_CACHE_MAX_ENTRIES: ${EE_TILE_CACHE_MAX_ENTRIES:-2000}
+      MAP_TIMELINE_COVERAGE_CACHE_SEC: ${MAP_TIMELINE_COVERAGE_CACHE_SEC:-21600}
+    volumes:
+      - ee_tile_cache:/var/cache/ee-tiles
+      # Fichier requis : …/credentials (OAuth). RW pour permettre le refresh du jeton.
+      - ${EE_OAUTH_CREDENTIALS_DIR:-./.docker-ee-credentials}:/root/.config/earthengine
+      # Relecture load_env() : racine puis mapbox-vite (overlay). Créer mapbox-vite/.env vide si besoin.
+      - ./.env:/app/.env:ro
+      - ./mapbox-vite/.env:/app/mapbox-vite/.env:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  nginx:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.nginx
+      args:
+        VITE_MAPBOX_TOKEN: ${VITE_MAPBOX_TOKEN:-}
+        VITE_MAP_TIMELINE_MODE: ${VITE_MAP_TIMELINE_MODE:-}
+        VITE_IGN_GEOPF_API_KEY: ${VITE_IGN_GEOPF_API_KEY:-}
+        VITE_IGN_LIDAR_HD_LAYER: ${VITE_IGN_LIDAR_HD_LAYER:-}
+    ports:
+      - "${COMPOSE_HTTP_PORT:-8080}:80"
+    depends_on:
+      - django
+
+volumes:
+  pgdata:
+  ee_tile_cache:

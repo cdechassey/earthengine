@@ -1,0 +1,22 @@
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends libpq5 curl \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
+
+COPY requirements.txt requirements-django.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-django.txt
+
+COPY py_map ./py_map
+COPY backend ./backend
+COPY docker/entrypoint-django.sh /entrypoint-django.sh
+RUN chmod +x /entrypoint-django.sh
+
+WORKDIR /app/backend
+EXPOSE 8000
+ENTRYPOINT ["/entrypoint-django.sh"]

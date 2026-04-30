@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Connexion — Forêt multicapteurs Δ</title>
+  </head>
+  <body class="login-page">
+    <main class="login-card">
+      <h1>Accès à la carte</h1>
+      <p class="muted small">Connexion ou inscription requise pour utiliser l’application.</p>
+
+      <section class="login-section" aria-labelledby="loginHeading">
+        <h2 id="loginHeading" class="login-subtitle">Connexion</h2>
+        <form id="loginForm" class="login-form" autocomplete="on" method="post" action="#">
+          <label>
+            E-mail ou identifiant
+            <input type="text" id="loginUser" name="username" autocomplete="username" required />
+          </label>
+          <label>
+            Mot de passe
+            <input
+              type="password"
+              id="loginPass"
+              name="password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <p id="loginMsg" class="login-msg" role="status" aria-live="polite"></p>
+          <button type="submit" id="loginSubmit">Se connecter</button>
+        </form>
+      </section>
+
+      <section class="login-section" aria-labelledby="registerHeading">
+        <h2 id="registerHeading" class="login-subtitle">Créer un compte</h2>
+        <form id="registerForm" class="login-form" autocomplete="on" method="post" action="#">
+          <label>
+            E-mail ou identifiant
+            <input type="text" id="regUser" name="reg_username" autocomplete="username" required />
+          </label>
+          <label>
+            Mot de passe <span class="muted small">(8 caractères minimum)</span>
+            <input
+              type="password"
+              id="regPass"
+              name="reg_password"
+              autocomplete="new-password"
+              required
+              minlength="8"
+            />
+          </label>
+          <p id="registerMsg" class="login-msg" role="status" aria-live="polite"></p>
+          <button type="submit" id="registerSubmit">S’inscrire et accéder à la carte</button>
+        </form>
+      </section>
+
+      <p class="muted small login-footer">
+        <a href="/admin/">Admin Django</a>
+      </p>
+    </main>
+    <script type="module" src="/src/login.js"></script>
+  </body>
+</html>

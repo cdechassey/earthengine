@@ -326,6 +326,24 @@ fieldset.study-site button[type='button'] {
   width: 100%;
 }
 
+fieldset.account-block {
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem 0.65rem;
+  margin: 0 0 0.85rem;
+}
+
+fieldset.account-block .account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.35rem 0;
+}
+
+fieldset.account-block button[type='button'] {
+  font-size: 12px;
+}
+
 .mapbox-marker-study svg {
   display: none;
 }

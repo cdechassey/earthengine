@@ -14,6 +14,7 @@ from typing import Any
 
 import ee
 
+from py_map import ee_tile_url as ee_tile_u
 from py_map import timeline_weeks as tw
 
 PALETTE_DELTA = ["#a50026", "#f46d43", "#fee08b", "#a6d96a", "#1a9850"]
@@ -782,7 +783,7 @@ def get_delta_thumb_url(
     bind_legend_images(st, schemas)
     ent = find_legend_entry(schemas, layer_id or "s2_NDVI")
     rgb = build_rgb_for_delta(ent, float(vmin), float(vmax), float(dw_prob_min_pct), st)
-    thumb = _rgb_thumb_url(rgb, roi)
+    thumb = ee_tile_u.ee_tile_oauth_fetch_url(_rgb_thumb_url(rgb, roi))
     return {
         "year": y,
         "layerId": ent["id"],
