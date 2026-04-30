@@ -880,6 +880,244 @@ async function fetchApi(path, q = {}) {
   return r.json();
 }
 
+const IGN_LIDAR_PATH_DETECT_STORAGE_KEY = 'earthengine.mapbox.ignLidarPathDetect.v1';
+
+function ignLidarPathDetectDefaults() {
+  return {
+    engine: 'classic',
+    layer: '',
+    texture_window: 5,
+    context_window: 33,
+    path_score_percentile: 72,
+    directional_line_half_px: '',
+    directional_angles: 18,
+    min_major_axis_px: 32,
+    simplify_m: 1.2,
+    use_frangi: true,
+    show_overlay: true,
+    deeptrail_ndtm_radius_m: 6,
+    deeptrail_prob_threshold: 50,
+    deeptrail_min_cc_pixels: 50,
+  };
+}
+
+function oddClampInt(n, min, max) {
+  let v = Math.round(Number(n));
+  if (!Number.isFinite(v)) v = min;
+  v = Math.max(min, Math.min(max, v));
+  if (v % 2 === 0) {
+    if (v + 1 <= max) v += 1;
+    else v -= 1;
+  }
+  return v;
+}
+
+function domToIgnLidarPathDetectCfg() {
+  const d = ignLidarPathDetectDefaults();
+  const g = (id) => document.getElementById(id);
+  const lyr = g('ignPathLayer');
+  const layer = lyr instanceof HTMLSelectElement ? lyr.value.trim() : '';
+  const tw = g('ignPathTexWin');
+  const ctx = g('ignPathCtxWin');
+  const score = g('ignPathScorePct');
+  const dh = g('ignPathDirHalf');
+  const ang = g('ignPathDirAngles');
+  const maj = g('ignPathMinMajor');
+  const sim = g('ignPathSimplifyM');
+  const fr = g('ignPathUseFrangi');
+  const ov = g('ignPathShowOverlay');
+  const eng = g('ignPathEngine');
+  const dtr = g('ignPathDeeptrailRadiusM');
+  const dtt = g('ignPathDeeptrailProbThr');
+  const dtc = g('ignPathDeeptrailMinCc');
+  let engine = 'classic';
+  if (eng instanceof HTMLSelectElement && (eng.value === 'deeptrail' || eng.value === 'classic'))
+    engine = eng.value;
+  return {
+    engine,
+    layer: layer === 'mnt' || layer === 'mnh' || layer === 'mns' ? layer : '',
+    texture_window:
+      tw instanceof HTMLInputElement ? oddClampInt(tw.value, 3, 21) : d.texture_window,
+    context_window:
+      ctx instanceof HTMLInputElement ? oddClampInt(ctx.value, 15, 61) : d.context_window,
+    path_score_percentile:
+      score instanceof HTMLInputElement
+        ? Math.max(50, Math.min(99.5, Number(score.value) || d.path_score_percentile))
+        : d.path_score_percentile,
+    directional_line_half_px:
+      dh instanceof HTMLInputElement ? String(dh.value || '').trim() : '',
+    directional_angles:
+      ang instanceof HTMLInputElement
+        ? Math.max(6, Math.min(36, parseInt(ang.value, 10) || d.directional_angles))
+        : d.directional_angles,
+    min_major_axis_px:
+      maj instanceof HTMLInputElement
+        ? Math.max(8, Math.min(200, Number(maj.value) || d.min_major_axis_px))
+        : d.min_major_axis_px,
+    simplify_m:
+      sim instanceof HTMLInputElement
+        ? Math.max(0.2, Math.min(10, Number(sim.value) || d.simplify_m))
+        : d.simplify_m,
+    use_frangi: fr instanceof HTMLInputElement ? fr.checked : d.use_frangi,
+    show_overlay: ov instanceof HTMLInputElement ? ov.checked : d.show_overlay,
+    deeptrail_ndtm_radius_m:
+      dtr instanceof HTMLInputElement
+        ? Math.max(1, Math.min(40, Number(dtr.value) || d.deeptrail_ndtm_radius_m))
+        : d.deeptrail_ndtm_radius_m,
+    deeptrail_prob_threshold:
+      dtt instanceof HTMLInputElement
+        ? Math.max(5, Math.min(95, parseInt(dtt.value, 10) || d.deeptrail_prob_threshold))
+        : d.deeptrail_prob_threshold,
+    deeptrail_min_cc_pixels:
+      dtc instanceof HTMLInputElement
+        ? Math.max(0, Math.min(500, parseInt(dtc.value, 10) || d.deeptrail_min_cc_pixels))
+        : d.deeptrail_min_cc_pixels,
+  };
+}
+
+function persistIgnLidarPathDetectCfg() {
+  try {
+    localStorage.setItem(
+      IGN_LIDAR_PATH_DETECT_STORAGE_KEY,
+      JSON.stringify(domToIgnLidarPathDetectCfg())
+    );
+  } catch {
+    /* */
+  }
+}
+
+function loadIgnLidarPathDetectCfg() {
+  try {
+    const raw = localStorage.getItem(IGN_LIDAR_PATH_DETECT_STORAGE_KEY);
+    if (!raw) return ignLidarPathDetectDefaults();
+    const j = JSON.parse(raw);
+    return { ...ignLidarPathDetectDefaults(), ...j };
+  } catch {
+    return ignLidarPathDetectDefaults();
+  }
+}
+
+function applyIgnLidarPathDetectCfgToDom(cfg) {
+  const d = ignLidarPathDetectDefaults();
+  const m = Object.assign({}, d, cfg);
+  const set = (id, val) => {
+    const el = document.getElementById(id);
+    if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement)
+      el.value = String(val);
+  };
+  const lyr = m.layer === 'mnt' || m.layer === 'mnh' || m.layer === 'mns' ? m.layer : '';
+  const elLyr = document.getElementById('ignPathLayer');
+  if (elLyr instanceof HTMLSelectElement) elLyr.value = lyr;
+  const elEng = document.getElementById('ignPathEngine');
+  if (elEng instanceof HTMLSelectElement)
+    elEng.value = m.engine === 'deeptrail' ? 'deeptrail' : 'classic';
+  set('ignPathTexWin', m.texture_window);
+  set('ignPathCtxWin', m.context_window);
+  set('ignPathScorePct', m.path_score_percentile);
+  const dhEl = document.getElementById('ignPathDirHalf');
+  if (dhEl instanceof HTMLInputElement) {
+    const v = m.directional_line_half_px;
+    dhEl.value = v === '' || v === undefined || v === null ? '' : String(v);
+  }
+  set('ignPathDirAngles', m.directional_angles);
+  set('ignPathMinMajor', m.min_major_axis_px);
+  set('ignPathSimplifyM', m.simplify_m);
+  const fr = document.getElementById('ignPathUseFrangi');
+  if (fr instanceof HTMLInputElement) fr.checked = !!m.use_frangi;
+  const ov = document.getElementById('ignPathShowOverlay');
+  if (ov instanceof HTMLInputElement)
+    ov.checked = m.show_overlay !== undefined ? !!m.show_overlay : true;
+  set('ignPathDeeptrailRadiusM', m.deeptrail_ndtm_radius_m);
+  set('ignPathDeeptrailProbThr', m.deeptrail_prob_threshold);
+  set('ignPathDeeptrailMinCc', m.deeptrail_min_cc_pixels);
+}
+
+function resolveIgnPathLayerFromDom() {
+  const sel = document.getElementById('ignPathLayer');
+  const mode = sel instanceof HTMLSelectElement ? sel.value.trim() : '';
+  if (mode === 'mnt' || mode === 'mnh' || mode === 'mns') return mode;
+  const rawLy = String(import.meta.env.VITE_IGN_LIDAR_HD_LAYER || 'mnt').trim().toLowerCase();
+  return rawLy === 'mnh' || rawLy === 'mns' ? rawLy : 'mnt';
+}
+
+/** Champs pour POST `/api/map/lidar-paths/detect`. */
+function domToIgnLidarPathDetectBodyApi() {
+  const c = domToIgnLidarPathDetectCfg();
+  const body = {
+    engine: c.engine === 'deeptrail' ? 'deeptrail' : 'classic',
+    texture_window: c.texture_window,
+    context_window: c.context_window,
+    path_score_percentile: c.path_score_percentile,
+    directional_angles: c.directional_angles,
+    min_major_axis_px: c.min_major_axis_px,
+    simplify_m: c.simplify_m,
+    use_frangi: c.use_frangi,
+    deeptrail_ndtm_radius_m: c.deeptrail_ndtm_radius_m,
+    deeptrail_prob_threshold: c.deeptrail_prob_threshold,
+    deeptrail_min_cc_pixels: c.deeptrail_min_cc_pixels,
+  };
+  const dh = String(c.directional_line_half_px || '').trim();
+  if (dh !== '' && dh.toLowerCase() !== 'auto') {
+    const n = parseInt(dh, 10);
+    if (Number.isFinite(n)) body.directional_line_half_px = Math.max(4, Math.min(32, n));
+  }
+  return body;
+}
+
+let _ignPathDetPersistT = 0;
+function schedulePersistIgnLidarPathDetect() {
+  window.clearTimeout(_ignPathDetPersistT);
+  _ignPathDetPersistT = window.setTimeout(() => persistIgnLidarPathDetectCfg(), 320);
+}
+
+function syncIgnLidarPathsLayerVisibility() {
+  if (!map || !map.getLayer(IGN_LIDAR_PATHS_LAYER)) return;
+  const el = document.getElementById('ignPathShowOverlay');
+  const on = !(el instanceof HTMLInputElement) || el.checked;
+  try {
+    map.setLayoutProperty(IGN_LIDAR_PATHS_LAYER, 'visibility', on ? 'visible' : 'none');
+  } catch {
+    /* */
+  }
+}
+
+function wireIgnLidarPathDetectUi() {
+  applyIgnLidarPathDetectCfgToDom(loadIgnLidarPathDetectCfg());
+  const onCh = () => schedulePersistIgnLidarPathDetect();
+  const onChVis = () => {
+    schedulePersistIgnLidarPathDetect();
+    syncIgnLidarPathsLayerVisibility();
+  };
+  for (const id of [
+    'ignPathEngine',
+    'ignPathLayer',
+    'ignPathTexWin',
+    'ignPathCtxWin',
+    'ignPathScorePct',
+    'ignPathDirHalf',
+    'ignPathDirAngles',
+    'ignPathMinMajor',
+    'ignPathSimplifyM',
+    'ignPathUseFrangi',
+    'ignPathDeeptrailRadiusM',
+    'ignPathDeeptrailProbThr',
+    'ignPathDeeptrailMinCc',
+  ]) {
+    document.getElementById(id)?.addEventListener('input', onCh);
+    document.getElementById(id)?.addEventListener('change', onCh);
+  }
+  document.getElementById('ignPathShowOverlay')?.addEventListener('change', onChVis);
+  document.getElementById('ignPathShowOverlay')?.addEventListener('input', onChVis);
+  document.getElementById('ignPathDetectReset')?.addEventListener('click', () => {
+    applyIgnLidarPathDetectCfgToDom(ignLidarPathDetectDefaults());
+    persistIgnLidarPathDetectCfg();
+    syncIgnLidarPathsLayerVisibility();
+  });
+  document.getElementById('ignLidarDetectPaths')?.addEventListener('click', () => {
+    void runIgnLidarPathDetection();
+  });
+}
+
 function collectUserMapPayload() {
   const auxVisibility = {};
   auxTogglesEl?.querySelectorAll('input[type=checkbox]').forEach((cb) => {
@@ -915,6 +1153,7 @@ function collectUserMapPayload() {
       opacity:
         opacityIgnLidarEl instanceof HTMLInputElement ? opacityIgnLidarEl.value : '',
       legend: domToIgnLidarLegendCfg(),
+      pathDetect: domToIgnLidarPathDetectCfg(),
     },
   };
 }
@@ -967,8 +1206,13 @@ async function applyUserMapPayload(p) {
       applyIgnLidarLegendCfgToDom(
         /** @type {Parameters<typeof applyIgnLidarLegendCfgToDom>[0]} */ (leg)
       );
+    const pd = il.pathDetect;
+    if (pd && typeof pd === 'object')
+      applyIgnLidarPathDetectCfgToDom(/** @type {Record<string, unknown>} */ (pd));
   }
   persistIgnLidarLegend(domToIgnLidarLegendCfg());
+  persistIgnLidarPathDetectCfg();
+  syncIgnLidarPathsLayerVisibility();
   clearTimelineThumbCache();
   await reloadStudySiteMaps();
 }
@@ -1616,6 +1860,71 @@ function syncIgnLidarHdStyle() {
 
 function ignLidarHdInsertBeforeDelta() {
   return map && map.getLayer('delta-raster') ? 'delta-raster' : undefined;
+}
+
+const IGN_LIDAR_PATHS_SRC = 'ign-lidar-paths-detected';
+const IGN_LIDAR_PATHS_LAYER = 'ign-lidar-paths-lines';
+
+function ignLidarPathsInsertBefore() {
+  if (!map) return undefined;
+  if (map.getLayer(CADASTRE_LAYER_ID)) return CADASTRE_LAYER_ID;
+  return ignLidarHdInsertBeforeDelta();
+}
+
+/** POST async Django : mosaïque WMTS LiDAR HD + détection linéaires (voir py_map/lidar_path_detect.py). */
+async function runIgnLidarPathDetection() {
+  if (!map) return;
+  const b = map.getBounds();
+  const zb = Math.round(map.getZoom());
+  const z = Math.min(18, Math.max(14, zb));
+  const layer = resolveIgnPathLayerFromDom();
+  const body = {
+    west: b.getWest(),
+    south: b.getSouth(),
+    east: b.getEast(),
+    north: b.getNorth(),
+    zoom: z,
+    layer,
+    ...domToIgnLidarPathDetectBodyApi(),
+  };
+  const btn = document.getElementById('ignLidarDetectPaths');
+  if (btn instanceof HTMLButtonElement) btn.disabled = true;
+  try {
+    const gj = await authApi('POST', '/api/map/lidar-paths/detect', body);
+    if (!gj || gj.type !== 'FeatureCollection') throw new Error('Réponse invalide');
+    const src = map.getSource(IGN_LIDAR_PATHS_SRC);
+    if (src && 'setData' in src) {
+      src.setData(gj);
+    } else {
+      const ovEl = document.getElementById('ignPathShowOverlay');
+      const pathsVis =
+        ovEl instanceof HTMLInputElement && !ovEl.checked ? 'none' : 'visible';
+      map.addSource(IGN_LIDAR_PATHS_SRC, { type: 'geojson', data: gj });
+      map.addLayer(
+        {
+          id: IGN_LIDAR_PATHS_LAYER,
+          type: 'line',
+          source: IGN_LIDAR_PATHS_SRC,
+          paint: {
+            'line-color': '#ff8800',
+            'line-width': 2.5,
+            'line-opacity': 0.92,
+          },
+          layout: { visibility: pathsVis },
+        },
+        ignLidarPathsInsertBefore()
+      );
+    }
+    raiseCadastreToTop();
+    syncIgnLidarPathsLayerVisibility();
+    const w = gj.properties && gj.properties.warnings;
+    if (w && w.length) console.warn('ign lidar paths', w);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    alert(msg);
+  } finally {
+    if (btn instanceof HTMLButtonElement) btn.disabled = false;
+  }
 }
 
 function sharedIgnLidarOpacity() {
@@ -2845,6 +3154,7 @@ function buildAuxToggles(layers) {
 
 async function boot() {
   wireIgnLidarLegendUi();
+  wireIgnLidarPathDetectUi();
   if (!token) {
     hintEl.hidden = false;
     hintEl.textContent =
@@ -3018,6 +3328,7 @@ async function boot() {
     );
     ensureCadastreLayer();
     syncCadastreUi();
+    syncIgnLidarPathsLayerVisibility();
   });
 
   wireTimelineCarousel();

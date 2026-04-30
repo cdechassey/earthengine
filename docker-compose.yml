@@ -25,6 +25,11 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.django
+      args:
+        # DeepTrail (TensorFlow) : uniquement si image linux/amd64 (voir requirements-deeptrail.txt).
+        INSTALL_DEEPTRAIL: ${INSTALL_DEEPTRAIL:-0}
+        # DeepTrail via ONNX (pas de TF) : recommandé Docker arm64 / Apple Silicon — + DEEPTRAIL_ONNX_PATH.
+        INSTALL_DEEPTRAIL_ONNX: ${INSTALL_DEEPTRAIL_ONNX:-0}
     # Fichiers optionnels : EE_PROJECT_ID et secrets EE sont souvent dans `mapbox-vite/.env`
     # seulement ; ne pas forcer EE_PROJECT_ID dans `environment` (priorité > env_file), sinon
     # une interpolation vide écrase la valeur chargée depuis ces fichiers.
@@ -53,13 +58,23 @@ services:
       EE_TILE_CACHE_TTL_SEC: ${EE_TILE_CACHE_TTL_SEC:-86400}
       EE_TILE_CACHE_MAX_ENTRIES: ${EE_TILE_CACHE_MAX_ENTRIES:-2000}
       MAP_TIMELINE_COVERAGE_CACHE_SEC: ${MAP_TIMELINE_COVERAGE_CACHE_SEC:-21600}
+      # Rechargement auto Gunicorn (dev) : 1 + engine poll pour Docker Desktop (inotify souvent absent / faux négatifs sur volumes).
+      GUNICORN_RELOAD: ${GUNICORN_RELOAD:-0}
+      GUNICORN_RELOAD_ENGINE: ${GUNICORN_RELOAD_ENGINE:-poll}
+      # Dépasse le défaut Gunicorn (30s) pour EE getInfo() / tuiles ; nginx proxy_read_timeout = 180s.
+      GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-120}
     volumes:
       - ee_tile_cache:/var/cache/ee-tiles
+      # Modèle DeepTrail ONNX (dev Mac ARM) : placer deeptrail_unet.onnx dans ./models/
+      - ./models:/models:ro
       # Fichier requis : …/credentials (OAuth). RW pour permettre le refresh du jeton.
       - ${EE_OAUTH_CREDENTIALS_DIR:-./.docker-ee-credentials}:/root/.config/earthengine
       # Relecture load_env() : racine puis mapbox-vite (overlay). Créer mapbox-vite/.env vide si besoin.
       - ./.env:/app/.env:ro
       - ./mapbox-vite/.env:/app/mapbox-vite/.env:ro
+      # Code monté depuis l’hôte : rechargement sans rebuild si GUNICORN_RELOAD=1 (voir entrypoint).
+      - ./py_map:/app/py_map
+      - ./backend:/app/backend
     depends_on:
       db:
         condition: service_healthy

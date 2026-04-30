@@ -546,6 +546,52 @@ fieldset.ign-lidar-block button[type='button'] {
   margin-top: 0.5rem;
 }
 
+.ign-path-detect-details {
+  margin-top: 0.45rem;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  background: #0d1117;
+}
+
+.ign-path-detect-details summary {
+  cursor: pointer;
+  color: #8b949e;
+  font-size: 12px;
+  user-select: none;
+}
+
+.ign-path-detect-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.5rem;
+}
+
+.ign-path-detect-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin: 0;
+  font-size: 11px;
+}
+
+.ign-path-detect-grid input[type='number'],
+.ign-path-detect-grid input[type='text'],
+.ign-path-detect-grid select {
+  width: 100%;
+  padding: 0.28rem 0.35rem;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background: #161b22;
+  color: #e6edf3;
+  font-size: 12px;
+}
+
+.ign-path-reset-btn {
+  margin-top: 0.15rem;
+}
+
 button {
   margin-top: 0.6rem;
   width: 100%;

@@ -19,9 +19,6 @@ services:
         cd /app/backend
         python manage.py migrate --noinput
         exec python manage.py runserver 0.0.0.0:8000
-    volumes:
-      - ./py_map:/app/py_map
-      - ./backend:/app/backend
     environment:
       DJANGO_DEBUG: '1'
       DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080

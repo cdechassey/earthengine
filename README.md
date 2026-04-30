@@ -127,7 +127,11 @@ docker compose up --build
 
 (`npm run docker:up` enchaîne sync + `docker compose up --build`.)
 
+**Front sur le port 8080** : nginx sert le bundle **Vite compilé dans l’image** (`Dockerfile.nginx`). **Pas de HMR** : toute modification de `mapbox-vite/` exige une **reconstruction** (`docker compose up --build` ou `docker compose build nginx`) pour mettre à jour la carte. Pour travailler le front en **rechargement automatique** (y compris `index.html`), utiliser **`npm run dev:docker`** puis **http://localhost:5173** (service Vite du [docker-compose.dev.yml](docker-compose.dev.yml), polling activable via `VITE_WATCH_POLLING` / `CHOKIDAR_USEPOLLING`).
+
 Services : `db` (PostgreSQL), `redis`, `django`, `nginx`. Variable `EE_TILE_CACHE_DIR=/var/cache/ee-tiles` avec volume `ee_tile_cache`. Le volume OAuth est en **lecture-écriture** pour permettre le rafraîchissement du jeton.
+
+**Rechargement du code Django sans rebuild** : le compose monte **`./py_map`** et **`./backend`** sur le conteneur. Avec **`GUNICORN_RELOAD=1`** dans `.env` (décommenter dans [.env.docker.example](.env.docker.example)), Gunicorn démarre avec **`--reload --reload-engine poll`** (adapté à Docker Desktop / volumes). Sans cette variable, comportement prod inchangé (3 workers, pas de reload). Le mode **`docker-compose.dev.yml`** continue d’utiliser `manage.py runserver` (autoreload intégré).
 
 Le service `django` charge **`env_file`** (optionnels) : `.env` à la racine puis `mapbox-vite/.env`. Tu peux donc laisser `EE_PROJECT_ID` uniquement dans `mapbox-vite/.env` comme en dev Vite ; éviter de redéfinir la même clé dans le bloc `environment` du compose avec une interpolation vide, ce qui l’écrasait auparavant.
 
@@ -149,6 +153,7 @@ Référence des variables : [env.template](env.template), [mapbox-vite/env.tem
 | GET | `/api/auth/whoami` | Vérif session ; `401` si anonyme |
 | POST | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout` | Comptes + session |
 | GET/PATCH | `/api/me/map-state` | JSON d’état carte utilisateur (auth requise) |
+| POST | `/api/map/lidar-paths/detect` | Détection de **bandes lisses longues** (pistes) dans du LiDAR HD **très texturé** : σ local vs **médiane** du voisinage, contraste multi-échelle, **intégration directionnelle** (segments longs toute orientation), Frangi si mosaïque ≤ ~900 kpx. Corps : `{ west, south, east, north, zoom?, layer?, texture_window?, context_window?, path_score_percentile?, directional_line_half_px?, directional_angles?, min_major_axis_px?, use_frangi?, simplify_m? }`. Clé optionnelle : `IGN_GEOPF_API_KEY` / `VITE_IGN_GEOPF_API_KEY`. Limite : `LIDAR_PATH_MAX_TILES`. |
 
 OpenAPI (Swagger) Django Ninja : **`/api/docs`**.
 

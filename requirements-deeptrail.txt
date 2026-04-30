@@ -1,0 +1,5 @@
+# Optionnel : moteur DeepTrail (POST .../lidar-paths/detect, engine=deeptrail).
+# Wheels tensorflow-cpu : linux/amd64 (x86_64) principalement — pas sur linux/arm64 (Docker Apple Silicon).
+# Build : INSTALL_DEEPTRAIL=1 avec plateforme amd64, ou pip install -r requirements-deeptrail.txt en local.
+tensorflow-cpu>=2.15,<2.20
+huggingface_hub>=0.23

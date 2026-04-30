@@ -8,8 +8,8 @@ alwaysApply: true
 ## Principes
 
 - **Une seule logique métier Earth Engine** dans `py_map/` (`densite_mirror`, `ee_oauth`, `ee_runtime`, cache tuiles). Pas de duplication EE dans les vues Django ni dans le front.
-- **Backend web** : `backend/` — Django + **Django Ninja** pour l’API sous `/api/`. Les routers ne font que validation HTTP, cache, auth ; ils appellent `py_map` et modules factorisés (`py_map/map_handlers.py`, etc.).
-- **Front** : `mapbox-vite/` — pas de logique EE côté navigateur hors affichage ; appels via `fetchApi` / `authApi`, `credentials: 'include'` pour la session. La carte redirige les anonymes vers `login.html` ; en cas de `401` API, même redirection. Dev : Vite **HMR** (`vite --host`, option polling Docker), voir `vite.config.js` et `docker-compose.dev.yml`.
+- **Backend web** : `backend/` — Django + **Django Ninja** pour l’API sous `/api/`. Les routers ne font que validation HTTP, cache, auth ; ils appellent `py_map` et modules factorisés (`py_map/map_handlers.py`, `py_map/lidar_path_detect.py`, etc.). Détection chemins LiDAR : `POST /api/map/lidar-paths/detect` (thread pool async, pas EE).
+- **Front** : `mapbox-vite/` — pas de logique EE côté navigateur hors affichage ; appels via `fetchApi` / `authApi`, `credentials: 'include'` pour la session. La carte redirige les anonymes vers `login.html` ; en cas de `401` API, même redirection. Dev : Vite **HMR** (`vite --host`, option polling Docker), voir `vite.config.js` et `docker-compose.dev.yml`. **Docker (nginx + gunicorn)** : monter `py_map` / `backend` + `GUNICORN_RELOAD=1` pour recharger le Python sans rebuild ; HMR front inchangé.
 - **Cache global** (tous utilisateurs) : Redis (Compose) + TTL configurables pour JSON ; tuiles EE via `py_map/ee_tile_cache.py` (mémoire + disque si `EE_TILE_CACHE_DIR`). Ne pas confondre avec **`UserMapState`** (préférences par compte).
 - **Docker** : `docker-compose.yml` — `nginx` (build Vite) + `django` + `postgres` + `redis`.
 

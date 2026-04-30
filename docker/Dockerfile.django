@@ -9,8 +9,18 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
 
-COPY requirements.txt requirements-django.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-django.txt
+ARG INSTALL_DEEPTRAIL=0
+ARG INSTALL_DEEPTRAIL_ONNX=0
+COPY requirements.txt requirements-django.txt requirements-deeptrail.txt requirements-deeptrail-onnx.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-django.txt \
+ && if [ "$INSTALL_DEEPTRAIL" = "1" ] && [ "$(uname -m)" = "x86_64" ]; then \
+      pip install --no-cache-dir -r requirements-deeptrail.txt; \
+    elif [ "$INSTALL_DEEPTRAIL" = "1" ]; then \
+      echo "INSTALL_DEEPTRAIL=1 ignoré sur $(uname -m): pas de wheel tensorflow-cpu linux/arm64. Utilisez p.ex. INSTALL_DEEPTRAIL=1 DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build django ou buildx --platform linux/amd64."; \
+    fi \
+ && if [ "$INSTALL_DEEPTRAIL_ONNX" = "1" ]; then \
+      pip install --no-cache-dir -r requirements-deeptrail-onnx.txt; \
+    fi
 
 COPY py_map ./py_map
 COPY backend ./backend

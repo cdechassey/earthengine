@@ -3,4 +3,20 @@ set -e
 cd /app/backend
 python manage.py migrate --noinput
 python manage.py collectstatic --noinput
-exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers "${GUNICORN_WORKERS:-3}"
+
+# EE getInfo() / cartographie peut dépasser 30s : aligner avec nginx proxy_read_timeout (180s).
+GTO="${GUNICORN_TIMEOUT:-120}"
+
+if [ "${GUNICORN_RELOAD:-0}" = "1" ]; then
+  exec gunicorn config.wsgi:application \
+    --bind 0.0.0.0:8000 \
+    --timeout "$GTO" \
+    --reload \
+    --reload-engine "${GUNICORN_RELOAD_ENGINE:-poll}" \
+    --workers "${GUNICORN_WORKERS:-1}"
+else
+  exec gunicorn config.wsgi:application \
+    --bind 0.0.0.0:8000 \
+    --timeout "$GTO" \
+    --workers "${GUNICORN_WORKERS:-3}"
+fi

@@ -1,0 +1,3 @@
+# Inférence DeepTrail sans TensorFlow (engine=deeptrail + DEEPTRAIL_ONNX_PATH).
+# Wheels onnxruntime : linux/amd64, linux/aarch64, win, macOS — adapté à Docker arm64 sur Apple Silicon.
+onnxruntime>=1.16,<2
